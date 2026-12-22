@@ -1,0 +1,26 @@
+Categories:
+  - Money
+License: MIT
+AuthorName: TallyZero Contributors
+WebSite: https://budget.example.com
+SourceCode: https://example.com/tallyzero
+IssueTracker: https://example.com/tallyzero/issues
+Changelog: https://example.com/tallyzero/releases
+
+AutoName: TallyZero
+
+RepoType: git
+Repo: https://example.com/tallyzero.git
+
+Builds:
+  - versionName: '1.0.0'
+    versionCode: 100
+    commit: v1.0.0
+    subdir: android/app
+    gradle:
+      - yes
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: '1.0.0'
+CurrentVersionCode: 100

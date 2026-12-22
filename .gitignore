@@ -1,0 +1,53 @@
+# ---------------------------------------------------------------- Secrets & local env
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+*.p12
+signing.properties
+!signing.properties.example
+local.properties
+
+# ---------------------------------------------------------------- Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.coverage
+htmlcov/
+
+# ---------------------------------------------------------------- Node / frontend
+node_modules/
+dist/
+coverage/
+.vite/
+*.tsbuildinfo
+
+# ---------------------------------------------------------------- Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/.idea/
+android/.kotlin/
+.gradle/
+*.iml
+*.apk
+*.aab
+
+# ---------------------------------------------------------------- Backups & database dumps
+backups/
+*.dump
+
+# ---------------------------------------------------------------- Editors / OS / temp
+.idea/
+.vscode/
+.DS_Store
+*.log
+*.tar.gz
+*.tgz
+*.bak

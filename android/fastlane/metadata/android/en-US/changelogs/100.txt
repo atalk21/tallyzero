@@ -1,0 +1,6 @@
+Initial v1.0.0 release of TallyZero for Android:
+- Self-hostable server configuration and encrypted auth with TOTP 2FA
+- Offline-first Room database (integer cents) with incremental sync and conflict resolution
+- Full zero-based Budget, Transactions (with splits), Recurring Bills & Sinking Funds tabs
+- Spending by Category and Month-over-Month reports with CSV & AI Markdown Share exports
+- SimpleFIN Bank Sync trigger and Light/Dark/System themes

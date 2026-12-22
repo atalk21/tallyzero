@@ -1,0 +1,7 @@
+# Copy to signing.properties (ignored by git) to sign release APKs with your own key.
+# Generate a keystore with:
+#   keytool -genkeypair -v -keystore my-release.jks -storetype PKCS12 -alias tallyzero -keyalg RSA -keysize 4096 -validity 10000
+storeFile=/absolute/path/to/tallyzero-release.jks
+storePassword=CHANGE_ME_STORE_PASSWORD
+keyAlias=tallyzero-release
+keyPassword=CHANGE_ME_KEY_PASSWORD

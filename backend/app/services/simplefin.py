@@ -1,0 +1,382 @@
+"""SimpleFIN Bridge client: setup-token claim, account/transaction fetch, SSRF guards.
+
+Protocol (https://www.simplefin.org/protocol.html):
+* A Setup Token is a base64-encoded HTTPS claim URL. POST to it (empty body) returns the
+  persistent Access URL `https://user:pass@host/simplefin`.
+* `GET <access_url>/accounts` uses HTTP Basic Auth from the URL userinfo and supports
+  `start-date`, `end-date`, `pending=1`, `account` and `balances-only=1`.
+
+Uses only the Python standard library. The Access URL and Setup Token are never logged.
+"""
+
+import asyncio
+import base64
+import binascii
+import hashlib
+import ipaddress
+import json
+import socket
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import date, datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from typing import Any
+
+from app.core.problems import ProblemException
+
+MAX_RESPONSE_BYTES = 10 * 1024 * 1024
+USER_AGENT = "TallyZero/0.1 (SimpleFIN client)"
+
+
+# ------------------------------------------------------------------ SSRF protection
+def _resolve(host: str) -> list[str]:
+    infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
+    return sorted({info[4][0] for info in infos})
+
+
+def _check_ip(ip_text: str) -> None:
+    try:
+        ip = ipaddress.ip_address(ip_text.split("%", 1)[0])
+    except ValueError as exc:
+        raise ProblemException(422, "SimpleFIN URL resolved to an invalid address") from exc
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if not ip.is_global or ip.is_multicast:
+        raise ProblemException(422, "SimpleFIN URL points to a private, loopback or reserved address")
+
+
+async def validate_external_https_url(url: str, *, what: str = "SimpleFIN URL") -> urllib.parse.SplitResult:
+    """Require https, a hostname, and DNS results that are all public addresses."""
+    try:
+        parts = urllib.parse.urlsplit(url.strip())
+        host = parts.hostname
+        _ = parts.port
+    except ValueError as exc:
+        raise ProblemException(422, f"{what} is not a valid URL") from exc
+    if parts.scheme.lower() != "https":
+        raise ProblemException(422, f"{what} must use https://")
+    if not host:
+        raise ProblemException(422, f"{what} has no hostname")
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        _check_ip(str(literal))
+        return parts
+    try:
+        ips = await asyncio.to_thread(_resolve, host)
+    except (socket.gaierror, UnicodeError, OSError) as exc:
+        raise ProblemException(422, f"{what} hostname could not be resolved") from exc
+    if not ips:
+        raise ProblemException(422, f"{what} hostname could not be resolved")
+    for ip in ips:
+        _check_ip(ip)
+    return parts
+
+
+# ------------------------------------------------------------------ HTTP transport (monkeypatchable in tests)
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
+def _http_request(url: str, *, method: str, headers: dict[str, str], timeout: float) -> tuple[int, bytes]:
+    data = b"" if method == "POST" else None
+    req = urllib.request.Request(url, data=data, method=method, headers={"User-Agent": USER_AGENT, **headers})
+    try:
+        with _opener.open(req, timeout=timeout) as resp:
+            return resp.status, resp.read(MAX_RESPONSE_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        try:
+            body = exc.read(MAX_RESPONSE_BYTES + 1)
+        except Exception:
+            body = b""
+        return exc.code, body
+
+
+async def http_request(
+    url: str, *, method: str, headers: dict[str, str] | None = None, timeout: float
+) -> tuple[int, bytes]:
+    try:
+        status, body = await asyncio.to_thread(
+            _http_request, url, method=method, headers=headers or {}, timeout=timeout
+        )
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise ProblemException(502, "Could not reach the SimpleFIN server") from exc
+    if len(body) > MAX_RESPONSE_BYTES:
+        raise ProblemException(502, "SimpleFIN response was too large")
+    return status, body
+
+
+# ------------------------------------------------------------------ claim
+def decode_setup_token(setup_token: str) -> str:
+    token = "".join(setup_token.split())
+    if not token:
+        raise ProblemException(422, "Setup token is empty")
+    try:
+        raw = base64.b64decode(token + "=" * (-len(token) % 4), validate=True)
+        return raw.decode("utf-8").strip()
+    except (binascii.Error, ValueError, UnicodeDecodeError) as exc:
+        raise ProblemException(422, "Setup token is not valid base64") from exc
+
+
+async def claim_setup_token(setup_token: str) -> str:
+    claim_url = decode_setup_token(setup_token)
+    await validate_external_https_url(claim_url, what="Setup token claim URL")
+    status, body = await http_request(claim_url, method="POST", headers={"Content-Length": "0"}, timeout=20)
+    if status == 403:
+        raise ProblemException(
+            422,
+            "SimpleFIN rejected the setup token (it may already have been used). "
+            "If you did not use it yourself, disable it in SimpleFIN Bridge and create a new one.",
+        )
+    if status != 200:
+        raise ProblemException(502, f"SimpleFIN claim failed (HTTP {status})")
+    access_url = body.decode("utf-8", errors="replace").strip()
+    parts = await validate_external_https_url(access_url, what="SimpleFIN Access URL")
+    if not parts.username:
+        raise ProblemException(502, "SimpleFIN Access URL did not include credentials")
+    return access_url
+
+
+# ------------------------------------------------------------------ accounts
+def _split_access_url(access_url: str) -> tuple[str, str]:
+    parts = urllib.parse.urlsplit(access_url)
+    user = urllib.parse.unquote(parts.username or "")
+    password = urllib.parse.unquote(parts.password or "")
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    if parts.port:
+        host = f"{host}:{parts.port}"
+    base = urllib.parse.urlunsplit(("https", host, parts.path.rstrip("/"), "", ""))
+    auth = base64.b64encode(f"{user}:{password}".encode()).decode()
+    return base, auth
+
+
+async def fetch_accounts(
+    access_url: str,
+    *,
+    start_date: int | None = None,
+    end_date: int | None = None,
+    account_id: str | None = None,
+    include_pending: bool = False,
+    balances_only: bool = False,
+) -> dict[str, Any]:
+    await validate_external_https_url(access_url, what="Stored SimpleFIN Access URL")
+    base, auth = _split_access_url(access_url)
+    params: list[tuple[str, str]] = []
+    if start_date is not None:
+        params.append(("start-date", str(int(start_date))))
+    if end_date is not None:
+        params.append(("end-date", str(int(end_date))))
+    if account_id:
+        params.append(("account", account_id))
+    if include_pending:
+        params.append(("pending", "1"))
+    if balances_only:
+        params.append(("balances-only", "1"))
+    url = f"{base}/accounts"
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
+    status, body = await http_request(url, method="GET", headers={"Authorization": f"Basic {auth}"}, timeout=30)
+    if status == 403:
+        raise ProblemException(
+            409, "SimpleFIN access was revoked or is invalid. Disconnect and reconnect with a new setup token."
+        )
+    if status == 402:
+        raise ProblemException(402, "SimpleFIN Bridge reports that payment is required")
+    if status != 200:
+        raise ProblemException(502, f"SimpleFIN request failed (HTTP {status})")
+    try:
+        data = json.loads(body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ProblemException(502, "SimpleFIN returned invalid JSON") from exc
+    if not isinstance(data, dict):
+        raise ProblemException(502, "SimpleFIN returned an unexpected response")
+    return data
+
+
+# ------------------------------------------------------------------ parsing helpers
+def collect_errors(data: dict[str, Any]) -> list[str]:
+    """Normalize v2 `errlist` (objects) and deprecated v1 `errors` (strings) into messages."""
+    out: list[str] = []
+    for e in data.get("errlist") or []:
+        msg = str((e.get("msg") or e.get("code") or "") if isinstance(e, dict) else e).strip()
+        if msg:
+            out.append(msg[:500])
+    for e in data.get("errors") or []:
+        msg = str(e).strip()
+        if msg and msg not in out:
+            out.append(msg[:500])
+    return out
+
+
+def parse_amount_cents(value: Any) -> int | None:
+    """Parse a SimpleFIN numeric string to integer cents (ROUND_HALF_UP to 0.01)."""
+    if value is None:
+        return None
+    try:
+        d = Decimal(str(value).strip().replace(",", ""))
+    except (InvalidOperation, ValueError):
+        return None
+    if not d.is_finite():
+        return None
+    try:
+        q = d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        return None
+    return int(q.scaleb(2))
+
+
+def epoch_to_datetime(value: Any) -> datetime | None:
+    try:
+        ts = int(value)
+    except (TypeError, ValueError):
+        return None
+    if ts <= 0:
+        return None
+    try:
+        return datetime.fromtimestamp(ts, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+LIQUIDITY_TRANSFER_PATTERNS: tuple[str, ...] = (
+    "transfer to share",
+    "transfer from share",
+    "share transfer",
+    "savings transfer",
+    "transfer to savings",
+    "transfer from savings",
+)
+
+
+def is_liquidity_transfer(payee: str | None, memo: str | None) -> bool:
+    """Detect internal checking <-> savings/share liquidity moves while never matching loan payments."""
+    combined = " ".join(f"{payee or ''} {memo or ''}".lower().split())
+    if not combined:
+        return False
+    if "loan" in combined:
+        return False
+    return any(pat in combined for pat in LIQUIDITY_TRANSFER_PATTERNS)
+
+
+def pending_difference_cents(
+    balance_cents: int | None, available_balance_cents: int | None
+) -> int | None:
+    if balance_cents is None or available_balance_cents is None:
+        return None
+    return balance_cents - available_balance_cents
+
+
+def compute_import_hash(user_id: Any, sf_account_id: str, sf_txn_id: str) -> str:
+    return hashlib.sha256(f"simplefin:{user_id}:{sf_account_id}:{sf_txn_id}".encode()).hexdigest()
+
+
+def month_bounds_epoch(year: int, month: int) -> tuple[int, int]:
+    start = datetime(year, month, 1, tzinfo=timezone.utc)
+    end = datetime(year + (month == 12), 1 if month == 12 else month + 1, 1, tzinfo=timezone.utc)
+    return int(start.timestamp()), int(end.timestamp())
+
+
+def date_start_epoch(d: date) -> int:
+    return int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp())
+
+
+def normalize_accounts(data: dict[str, Any]) -> list[dict[str, Any]]:
+    conns = {str(c.get("conn_id")): c for c in (data.get("connections") or []) if isinstance(c, dict)}
+    out = []
+    for a in data.get("accounts") or []:
+        if not isinstance(a, dict) or a.get("id") is None:
+            continue
+        org = a.get("org") if isinstance(a.get("org"), dict) else {}
+        conn = conns.get(str(a.get("conn_id")), {})
+        out.append(
+            {
+                "id": str(a["id"]),
+                "name": str(a.get("name") or a["id"])[:255],
+                "org_name": org.get("name") or conn.get("org_name") or conn.get("name") or a.get("conn_name"),
+                "currency": str(a.get("currency") or ""),
+                "balance_cents": parse_amount_cents(a.get("balance")),
+                "available_balance_cents": parse_amount_cents(a.get("available-balance")),
+                "balance_date": epoch_to_datetime(a.get("balance-date")),
+                "_raw": a,
+            }
+        )
+    return out
+
+
+def _is_zero_epoch(value: Any) -> bool:
+    try:
+        return int(value) == 0
+    except (TypeError, ValueError):
+        return False
+
+
+def is_pending_transaction(t: dict[str, Any]) -> bool:
+    """A SimpleFIN transaction is pending when flagged pending or when posted is 0."""
+    return bool(t.get("pending")) or _is_zero_epoch(t.get("posted"))
+
+
+def transaction_date(t: dict[str, Any]) -> date:
+    """Posted date when posted; otherwise the transaction date; otherwise today (UTC)."""
+    when = epoch_to_datetime(t.get("posted")) or epoch_to_datetime(t.get("transacted_at"))
+    if when is not None:
+        return when.date()
+    return datetime.now(timezone.utc).date()
+
+
+def transaction_rows(user_id: Any, account: dict[str, Any], *, include_pending: bool) -> list[dict[str, Any]]:
+    """Convert SimpleFIN transactions of one account into preview rows."""
+    rows: list[dict[str, Any]] = []
+    acct_id = str(account.get("id"))
+    for t in account.get("transactions") or []:
+        if not isinstance(t, dict):
+            continue
+        pending = is_pending_transaction(t)
+        if pending and not include_pending:
+            continue
+        txn_id = t.get("id")
+        occurred = transaction_date(t)
+        cents = parse_amount_cents(t.get("amount"))
+        payee = t.get("payee") or t.get("description")
+        memo = t.get("memo")
+        if memo is None and t.get("payee") and t.get("description") and t.get("payee") != t.get("description"):
+            memo = t.get("description")
+        row: dict[str, Any] = {
+            "simplefin_id": str(txn_id) if txn_id is not None else None,
+            "occurred_on": occurred,
+            "merchant": (str(payee).strip()[:200] or None) if payee is not None else None,
+            "memo": (str(memo).strip()[:500] or None) if memo is not None else None,
+            "kind": None,
+            "total_cents": None,
+            "amount_cents": cents,
+            "pending": pending,
+            "is_pending": pending,
+            "is_transfer": is_liquidity_transfer(
+                (str(payee).strip()[:200] or None) if payee is not None else None,
+                (str(memo).strip()[:500] or None) if memo is not None else None,
+            ),
+            "import_hash": None,
+            "is_duplicate": False,
+            "error": None,
+        }
+        if txn_id is None:
+            row["error"] = "Transaction has no id"
+        elif cents is None:
+            row["error"] = "Could not parse amount"
+        elif cents == 0:
+            row["error"] = "Zero-amount transaction skipped"
+        else:
+            row["kind"] = "income" if cents > 0 else "expense"
+            row["total_cents"] = abs(cents)
+            row["import_hash"] = compute_import_hash(user_id, acct_id, str(txn_id))
+        rows.append(row)
+    rows.sort(key=lambda r: (r["occurred_on"] or date.min), reverse=True)
+    return rows

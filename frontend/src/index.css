@@ -1,0 +1,160 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-paper: #faf9f6;
+  --color-surface: #ffffff;
+  --color-border-warm: #e7e5e4;
+  --color-ink: #1e293b;
+  --color-stone-muted: #64748b;
+  --color-unassigned: #c2410c;
+  --color-unassigned-bg: #fff7ed;
+  --color-balanced: #0f766e;
+  --color-balanced-bg: #f0fdfa;
+  --color-over: #b91c1c;
+  --color-over-bg: #fef2f2;
+  --font-ledger: ui-serif, Georgia, Cambria, "Times New Roman", serif;
+}
+
+:root {
+  color-scheme: light;
+}
+
+html,
+body {
+  background-color: var(--color-paper);
+  color: var(--color-ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+.figures {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------------------------------------------------------------------------
+   Dark mode: "warm charcoal / editorial slate".
+   TallyZero's components use fixed ledger colors (e.g. bg-[#FAF9F6]). Rather
+   than duplicating every class with a dark: variant, the dark theme re-maps
+   those fixed colors here, so light mode stays exactly as designed and every
+   page, modal, badge and table follows the theme automatically.
+   --------------------------------------------------------------------------- */
+.dark {
+  color-scheme: dark;
+  --color-paper: #0f1419;
+  --color-surface: #182028;
+  --color-ink: #f1f5f9;
+  background-color: #0f1419;
+  color: #f1f5f9;
+}
+
+/* Surfaces */
+.dark .bg-white { background-color: #182028; }
+.dark .bg-white\/95 { background-color: rgb(24 32 40 / 0.95); }
+.dark .hover\:bg-white:hover { background-color: #243040; }
+.dark .bg-\[\#FAF9F6\] { background-color: #0f1419; }
+.dark .bg-\[\#FAF9F6\]\/40 { background-color: rgb(15 20 25 / 0.4); }
+.dark .bg-\[\#FAF9F6\]\/50 { background-color: rgb(15 20 25 / 0.5); }
+.dark .bg-\[\#FAF9F6\]\/70 { background-color: rgb(17 22 28 / 0.7); }
+.dark .hover\:bg-\[\#FAF9F6\]:hover { background-color: #1e2732; }
+.dark .hover\:bg-\[\#FAF9F6\]\/50:hover { background-color: rgb(30 39 50 / 0.6); }
+.dark .hover\:bg-\[\#FAF9F6\]\/60:hover { background-color: rgb(30 39 50 / 0.7); }
+
+/* Lines */
+.dark .border-\[\#E7E5E4\] { border-color: #2a3542; }
+.dark .divide-\[\#E7E5E4\] > :not(:last-child) { border-color: #2a3542; }
+.dark .bg-\[\#E7E5E4\] { background-color: #2f3b49; }
+.dark .border-\[\#CBD5E1\] { border-color: #3b4858; }
+.dark .hover\:border-\[\#1E293B\]:hover { border-color: #94a3b8; }
+
+/* Ink: dark fills become lifted slate so they read against the charcoal canvas;
+   ink used as text or as an active-tab rule becomes off-white. */
+.dark .bg-\[\#1E293B\] { background-color: #334155; }
+.dark .hover\:bg-\[\#334155\]:hover { background-color: #475569; }
+.dark .text-\[\#1E293B\] { color: #f1f5f9; }
+.dark .hover\:text-\[\#1E293B\]:hover { color: #f1f5f9; }
+.dark .border-\[\#1E293B\] { border-color: #cbd5e1; }
+.dark .focus\:border-\[\#1E293B\]:focus { border-color: #94a3b8; }
+.dark .bg-\[\#1E293B\]\/40 { background-color: rgb(2 6 12 / 0.7); }
+
+/* Muted text */
+.dark .text-\[\#64748B\] { color: #9aa8ba; }
+
+/* Balanced / positive (spruce -> teal) */
+.dark .text-\[\#0F766E\] { color: #2dd4bf; }
+.dark .hover\:text-\[\#0F766E\]:hover { color: #2dd4bf; }
+.dark .bg-\[\#F0FDFA\] { background-color: #0f2a2a; }
+.dark .hover\:bg-\[\#F0FDFA\]\/60:hover { background-color: rgb(15 42 42 / 0.6); }
+.dark .bg-\[\#CCFBF1\] { background-color: #134e4a; }
+.dark .border-\[\#99F6E4\] { border-color: #1f6b63; }
+.dark .focus-visible\:ring-\[\#0F766E\]:focus-visible { --tw-ring-color: #2dd4bf; }
+
+/* Unassigned (terracotta -> amber) */
+.dark .text-\[\#C2410C\] { color: #fb923c; }
+.dark .bg-\[\#FFF7ED\] { background-color: #2e1f12; }
+.dark .border-\[\#FED7AA\] { border-color: #7c4a1e; }
+.dark .text-\[\#B45309\],
+.dark .text-\[\#92400E\] { color: #fbbf24; }
+.dark .bg-\[\#FFFBEB\] { background-color: #2b2310; }
+.dark .bg-\[\#FEF3C7\] { background-color: #3b2f0b; }
+.dark .border-\[\#FDE68A\] { border-color: #78591a; }
+
+/* Over-allocated / danger (crimson -> coral) */
+.dark .text-\[\#B91C1C\] { color: #f87171; }
+.dark .hover\:text-\[\#B91C1C\]:hover { color: #fca5a5; }
+.dark .bg-\[\#FEF2F2\] { background-color: #2f1618; }
+.dark .hover\:bg-\[\#FEF2F2\]:hover { background-color: #3d1b1e; }
+.dark .bg-\[\#FEE2E2\] { background-color: #451a1d; }
+.dark .hover\:bg-\[\#FEE2E2\]:hover { background-color: #55201f; }
+.dark .border-\[\#FECACA\] { border-color: #7f2a2a; }
+
+/* Savings badge (blue) */
+.dark .bg-\[\#EFF6FF\] { background-color: #14243d; }
+.dark .text-\[\#1D4ED8\] { color: #93c5fd; }
+
+/* Form controls without an explicit background */
+.dark input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+.dark select,
+.dark textarea {
+  background-color: #111820;
+  color: #f1f5f9;
+}
+.dark input::placeholder,
+.dark textarea::placeholder {
+  color: #7c8a9c;
+  opacity: 1;
+}
+.dark input[type="checkbox"],
+.dark input[type="radio"] {
+  accent-color: #2dd4bf;
+}
+.dark option {
+  background-color: #182028;
+  color: #f1f5f9;
+}
+.dark input:-webkit-autofill {
+  -webkit-text-fill-color: #f1f5f9;
+  -webkit-box-shadow: 0 0 0 1000px #111820 inset;
+}
+
+
+/* Progress-bar fill drawn in ink: lifted to a light slate so it stands out on the dark track. */
+.dark .ledger-ink-fill {
+  background-color: #94a3b8;
+}
+
+/* Uncategorized transaction highlight in both light and dark modes */
+.uncategorized-row {
+  background-color: #fffbeb;
+  box-shadow: inset 4px 0 0 0 #d97706;
+}
+.uncategorized-row:hover {
+  background-color: #fef3c7;
+}
+.dark .uncategorized-row {
+  background-color: rgb(180 83 9 / 0.16);
+  box-shadow: inset 4px 0 0 0 #f59e0b;
+}
+.dark .uncategorized-row:hover {
+  background-color: rgb(180 83 9 / 0.24);
+}

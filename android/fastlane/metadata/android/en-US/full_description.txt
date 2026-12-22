@@ -1,0 +1,13 @@
+TallyZero is an original, clean-room, self-hostable zero-based budgeting app for Android. Every dollar of monthly income is assigned a job until income minus planned spending and savings equals zero.
+
+Features:
+* Self-hostable server address with live /api/v1/health verification
+* Secure sign-in with TOTP two-factor authentication and Android Keystore AES-256-GCM encrypted token storage
+* Offline-first Room cache storing all money strictly in integer cents (never floating point)
+* Incremental delta sync (/api/v1/sync/changes) with background WorkManager sync and explicit Keep Server / Retry Mine conflict resolution
+* Monthly zero-based budget view with Checking Balance, Left to Budget, Planned/Actual/Remaining toggle, Organize mode, and Budget Actions
+* Transactions ledger defaulting to the active budgeting month with All Months view, search, filters, and multi-line splits
+* Recurring bills and sinking funds tracking
+* Spending by Category and Month-over-Month reports plus native Android Share exports for CSV and AI budget context
+* SimpleFIN Bank Sync status and 1-tap Sync Bank Now trigger
+* Editorial Light, Dark, and System themes

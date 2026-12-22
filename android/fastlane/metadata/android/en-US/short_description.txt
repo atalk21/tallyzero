@@ -1,0 +1,1 @@
+Self-hostable zero-based budgeting with offline sync and integer-cent math.
