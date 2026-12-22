@@ -21,7 +21,8 @@ and each person can enroll their own two-factor authenticator.
 > **Personal project — shared as-is.** TallyZero was built for my own household and is shared publicly
 > in the hope that it is useful to others. I do not plan to provide support, handle feature requests,
 > or maintain it as a general-purpose community project. It is MIT-licensed, so if you want to adapt,
-> extend, or maintain it for your own needs, you are warmly welcome to fork it and make it your own.
+> extend, or build on it—even to launch your own public project or take it much further—you are warmly
+> encouraged to fork it and make it your own, with my full blessing.
 
 ## Contents
 
