@@ -22,7 +22,7 @@ and each person can enroll their own two-factor authenticator.
 > in the hope that it is useful to others. I do not plan to provide support, handle feature requests,
 > or maintain it as a general-purpose community project. It is MIT-licensed, so if you want to adapt,
 > extend, or build on it—even to launch your own public project or take it much further—you are warmly
-> encouraged to fork it and make it your own, with my full blessing.
+> encouraged to fork it and make it your own.
 
 ## Contents
 
