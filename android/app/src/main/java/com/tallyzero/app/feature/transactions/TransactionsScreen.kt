@@ -183,7 +183,13 @@ fun TransactionsScreen(
                     OutlinedTextField(
                         value = state.searchQuery,
                         onValueChange = viewModel::setSearchQuery,
-                        placeholder = { Text("Search merchant, memo, or line item") },
+                        placeholder = {
+                            Text(
+                                "Search transactions...",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                         leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                         trailingIcon = {
                             if (state.searchQuery.isNotEmpty()) {
