@@ -229,7 +229,10 @@ async def test_session_start_auto_sync_cooldown_and_dedup(client, session, clean
         {"id": "A1", "posted": int(now.timestamp()) - 3600, "amount": "-12.34", "description": "Grocer"},
         {"id": "A2", "posted": int(now.timestamp()) - 7200, "amount": "2000.00", "description": "Paycheck"},
     ]
-    # Auto-sync off: session start does nothing.
+    # Auto-sync is on by default for new connections.
+    assert (await client.get(f"{API}/simplefin/status", token=tok)).json()["auto_sync_enabled"] is True
+    # Auto-sync switched off: session start does nothing.
+    await client.request("PUT", f"{API}/simplefin/settings", json_body={"auto_sync_enabled": False}, token=tok)
     r = (await client.post(f"{API}/simplefin/sync?if_stale=true", token=tok)).json()
     assert r["synced"] is False and r["skipped_reason"] == "auto_sync_disabled"
 
@@ -245,7 +248,7 @@ async def test_session_start_auto_sync_cooldown_and_dedup(client, session, clean
 
     # Second device opening the app right away is within the cooldown.
     calls = len(bridge.calls)
-    r2 = (await client.post(f"{API}/simplefin/sync?if_stale=true", token=tok)).json()
+    r2 = (await client.post(f"{API}/simplefin/sync?mode=session", token=tok)).json()
     assert r2["synced"] is False and r2["skipped_reason"] == "cooldown"
     assert len(bridge.calls) == calls
 

@@ -125,13 +125,17 @@ fun TransactionsScreen(
                             modifier = Modifier.weight(1f),
                         ) {
                             listOf(
-                                TransactionScope.SELECTED_MONTH to "Selected Month",
+                                TransactionScope.SELECTED_MONTH to "This Month",
                                 TransactionScope.ALL_MONTHS to "All Months",
                             ).forEachIndexed { idx, (tabScope, label) ->
                                 SegmentedButton(
                                     selected = state.scope == tabScope,
                                     onClick = { viewModel.setScope(tabScope) },
                                     shape = SegmentedButtonDefaults.itemShape(index = idx, count = 2),
+                                    // Hide the selected checkmark so the labels keep their full
+                                    // width on narrower screens / larger font scales; the filled
+                                    // highlight already shows which segment is selected.
+                                    icon = {},
                                 ) {
                                     Text(
                                         text = label,

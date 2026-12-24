@@ -6,6 +6,11 @@ import { formatCents, formatMonthLabel } from "../lib/money";
 import type { RecurringBillOut, RecurringCadence } from "../lib/types";
 import { useToast } from "../context/ToastContext";
 import { Modal } from "../components/Modal";
+import {
+  budgetItemOptions,
+  designatedBudgetItem,
+  matchBudgetItem,
+} from "../lib/recurringDesignation";
 import { MoneyInput } from "../components/MoneyInput";
 
 const MONTHS = [
@@ -48,6 +53,8 @@ export function RecurringPage() {
   const [dueMonth, setDueMonth] = useState<number>(new Date().getMonth() + 1);
   const [dueDay, setDueDay] = useState("1");
   const [isActive, setIsActive] = useState(true);
+  const [budgetItemText, setBudgetItemText] = useState("");
+  const [lineItemName, setLineItemName] = useState("");
 
   const billsQuery = useQuery({
     queryKey: ["recurring"],
@@ -72,6 +79,28 @@ export function RecurringPage() {
     [sortedBudgets, targetBudgetId]
   );
 
+  const latestBudget = sortedBudgets[0];
+  const latestDetailQuery = useQuery({
+    queryKey: ["budget", latestBudget?.year, latestBudget?.month, "recurring-designation"],
+    queryFn: () => api.getBudget(latestBudget!.year, latestBudget!.month),
+    enabled: Boolean(latestBudget),
+  });
+  const itemOptions = useMemo(
+    () => budgetItemOptions(latestDetailQuery.data?.groups),
+    [latestDetailQuery.data]
+  );
+
+  const onBudgetItemChange = (text: string) => {
+    setBudgetItemText(text);
+    const match = matchBudgetItem(itemOptions, text);
+    if (match) {
+      setGroupName(match.groupName);
+      setLineItemName(match.lineItemName);
+    } else {
+      setLineItemName(text.trim());
+    }
+  };
+
   const invalidate = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["recurring"] }),
@@ -90,6 +119,8 @@ export function RecurringPage() {
     setDueMonth(new Date().getMonth() + 1);
     setDueDay("1");
     setIsActive(true);
+    setBudgetItemText("");
+    setLineItemName("");
     setModalOpen(true);
   };
 
@@ -103,6 +134,12 @@ export function RecurringPage() {
     setDueMonth(bill.due_month ?? new Date().getMonth() + 1);
     setDueDay(String(bill.due_day));
     setIsActive(bill.is_active);
+    setLineItemName(bill.line_item_name ?? "");
+    setBudgetItemText(
+      bill.line_item_name
+        ? (bill.category_group_name?.trim() || "Bills") + " / " + bill.line_item_name
+        : ""
+    );
     setModalOpen(true);
   };
 
@@ -121,6 +158,7 @@ export function RecurringPage() {
       cadence,
       due_month: cadence === "monthly" ? null : dueMonth,
       last_paid_amount_cents: lastPaidCents,
+      line_item_name: lineItemName.trim() || null,
       is_active: isActive,
     };
     try {
@@ -277,6 +315,17 @@ export function RecurringPage() {
                     <td className="px-5 py-3.5">
                       <p className="font-medium text-[#1E293B]">{bill.name}</p>
                       <p className="text-xs text-[#64748B]">{bill.category_group_name || "Bills"}</p>
+                      {(() => {
+                        const d = designatedBudgetItem(bill);
+                        return (
+                          <p className="mt-0.5 text-xs text-[#0F766E]" title={d.designated
+                            ? "When a month this bill is due is started or copied, its amount is added on top of this item's planned amount."
+                            : "Gets its own budget line item named after the bill."}>
+                            Budget item: {d.label}
+                            {d.designated ? " (added on top when due)" : ""}
+                          </p>
+                        );
+                      })()}
                     </td>
                     <td className="px-5 py-3.5">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -355,6 +404,31 @@ export function RecurringPage() {
               placeholder="e.g. Auto Insurance, Amazon Prime, Internet"
               className="mt-1 w-full rounded-lg border border-[#E7E5E4] bg-white px-3 py-2 text-sm text-[#1E293B]"
             />
+          </div>
+
+          <div>
+            <label htmlFor="recurring-budget-item" className="block text-xs font-medium text-[#64748B]">
+              Budget Item
+            </label>
+            <input
+              id="recurring-budget-item"
+              type="text"
+              list="recurring-budget-item-options"
+              value={budgetItemText}
+              onChange={(e) => onBudgetItemChange(e.target.value)}
+              placeholder="Leave blank to use the bill's own name"
+              className="mt-1 w-full rounded-lg border border-[#E7E5E4] bg-white px-3 py-2 text-sm text-[#1E293B]"
+            />
+            <datalist id="recurring-budget-item-options">
+              {itemOptions.map((o) => (
+                <option key={o.label} value={o.label} />
+              ))}
+            </datalist>
+            <p className="mt-1 text-xs text-[#64748B]">
+              Pick an existing Group / Line Item, or type a line-item name. When a month this bill is
+              due is started or copied, its amount is added on top of that item's planned amount.
+              Leave blank to give the bill its own line item.
+            </p>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

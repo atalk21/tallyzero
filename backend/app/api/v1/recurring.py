@@ -44,6 +44,7 @@ def _out(b: RecurringBill) -> dict:
         "due_month": b.due_month,
         "last_paid_amount_cents": b.last_paid_amount_cents,
         "monthly_set_aside_cents": svc.monthly_set_aside_cents(b.amount_cents, b.cadence),
+        "line_item_name": b.line_item_name,
         "next_due_date": svc.next_due_date_for_bill(b.cadence, b.due_day, b.due_month),
         "is_active": b.is_active,
         "version": b.version,
@@ -80,6 +81,7 @@ async def create_recurring_bill(
         cadence=body.cadence,
         due_month=due_month,
         last_paid_amount_cents=body.last_paid_amount_cents,
+        line_item_name=body.line_item_name,
         is_active=body.is_active,
     )
     if body.id is not None:
@@ -113,6 +115,8 @@ async def update_recurring_bill(
         bill.category_group_name = body.category_group_name
     if "last_paid_amount_cents" in fields:
         bill.last_paid_amount_cents = body.last_paid_amount_cents
+    if "line_item_name" in fields:
+        bill.line_item_name = body.line_item_name
     bill.cadence = new_cadence
     bill.due_month = validated_due_month
     bill.version += 1

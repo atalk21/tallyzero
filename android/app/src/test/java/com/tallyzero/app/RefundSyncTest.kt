@@ -126,7 +126,7 @@ class RefundSyncTest {
         val stored = db.transactionDao().getTransactionWithSplits("tx-r")
         assertNotNull(stored)
         assertEquals("refund", stored!!.transaction.kind)
-        assertEquals(2, db.openHelper.readableDatabase.version)
+        assertEquals(3, db.openHelper.readableDatabase.version)
     }
 
     @Test

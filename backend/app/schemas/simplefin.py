@@ -21,7 +21,7 @@ class SimplefinStatus(BaseModel):
     last_available_balance_cents: int | None = None
     pending_difference_cents: int | None = None
     last_balance_date: datetime | None = None
-    auto_sync_enabled: bool = False
+    auto_sync_enabled: bool = True
     sync_interval_hours: int = 6
     default_expense_line_name: str | None = None
     default_income_line_name: str | None = None
@@ -114,6 +114,10 @@ class SimplefinCommitRequest(_Strict):
 class SimplefinSyncResponse(BaseModel):
     synced: bool
     skipped_reason: str | None = None
+    connected: bool = True
+    auto_sync_enabled: bool | None = None
+    last_sync_error: str | None = None
+    last_balance_date: datetime | None = None
     imported_count: int = 0
     skipped_duplicate_count: int = 0
     skipped_no_budget_count: int = 0

@@ -594,6 +594,110 @@ async def _add_bill_line(
     await db.flush()
 
 
+# ------------------------------------------------------------------ designated line items
+def designated_line_item_name(bill: RecurringBill) -> str | None:
+    """The budget line item a bill is designated to, or None when the bill is standalone."""
+    name = (getattr(bill, "line_item_name", None) or "").strip()
+    return name or None
+
+
+def _bill_group_name(bill: RecurringBill) -> str:
+    return (bill.category_group_name or "").strip() or DEFAULT_RECURRING_GROUP
+
+
+def _aware(dt: datetime | None) -> datetime | None:
+    if dt is not None and dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _find_designated_item(
+    bill: RecurringBill, groups: list[CategoryGroup], items: list[LineItem]
+) -> LineItem | None:
+    """Locate the designated line item: same name inside the bill's group first, then the same
+    name in any non-income group (so a renamed/moved group does not create a duplicate)."""
+    target = _norm_name(designated_line_item_name(bill))
+    group_by_id = {g.id: g for g in groups}
+    wanted_group = _norm_name(_bill_group_name(bill))
+    candidates = [
+        li
+        for li in items
+        if li.deleted_at is None
+        and _norm_name(li.name) == target
+        and li.group_id in group_by_id
+        and group_by_id[li.group_id].kind != "income"
+    ]
+    for li in candidates:
+        if _norm_name(group_by_id[li.group_id].name) == wanted_group:
+            return li
+    live = [li for li in candidates if li.archived_at is None]
+    return (live or candidates or [None])[0]
+
+
+async def _ensure_group(
+    db: AsyncSession, budget: Budget, groups: list[CategoryGroup], wanted: str
+) -> CategoryGroup:
+    target = next(
+        (g for g in groups if g.kind != "income" and _norm_name(g.name) == _norm_name(wanted)), None
+    )
+    if target is None:
+        next_order = max((g.sort_order for g in groups), default=-1) + 1
+        target = CategoryGroup(
+            budget_id=budget.id, user_id=budget.user_id, name=wanted, kind="expense", sort_order=next_order
+        )
+        db.add(target)
+        await db.flush()
+        groups.append(target)
+    return target
+
+
+async def _add_designated_amount(
+    db: AsyncSession,
+    budget: Budget,
+    bill: RecurringBill,
+    groups: list[CategoryGroup],
+    items: list[LineItem],
+    amount_cents: int,
+) -> LineItem:
+    """Add amount_cents on top of the bill's designated line item, creating it when missing."""
+    li = _find_designated_item(bill, groups, items)
+    if li is not None:
+        li.planned_cents = li.planned_cents + amount_cents
+        li.version += 1
+        await db.flush()
+        return li
+    group = await _ensure_group(db, budget, groups, _bill_group_name(bill))
+    max_line_order = await db.scalar(
+        select(func.max(LineItem.sort_order)).where(
+            LineItem.group_id == group.id, LineItem.deleted_at.is_(None)
+        )
+    )
+    li = LineItem(
+        group_id=group.id,
+        budget_id=budget.id,
+        user_id=budget.user_id,
+        name=designated_line_item_name(bill),
+        planned_cents=amount_cents,
+        is_sinking_fund=False,
+        due_day=bill.due_day,
+        sort_order=(max_line_order if max_line_order is not None else -1) + 1,
+    )
+    db.add(li)
+    await db.flush()
+    items.append(li)
+    return li
+
+
+def _linked_sinking_fund(bill: RecurringBill, items: list[LineItem]) -> bool:
+    """True when this budget keeps a sinking-fund set-aside for the bill (manual apply)."""
+    return any(
+        li.is_sinking_fund
+        and li.deleted_at is None
+        and (li.recurring_bill_id == bill.id or _norm_name(li.name) == _norm_name(bill.name))
+        for li in items
+    )
+
+
 async def apply_recurring_bills(db: AsyncSession, budget: Budget) -> tuple[int, int]:
     """Idempotently add active recurring bills to a budget. Returns (added, skipped).
 
@@ -610,6 +714,11 @@ async def apply_recurring_bills(db: AsyncSession, budget: Budget) -> tuple[int, 
     groups = await active_groups(db, budget)
     added = skipped = 0
     for bill in bills:
+        if designated_line_item_name(bill) is not None:
+            # Designated bills live inside their designated line item (added on top when due by
+            # populate_due_recurring_bills); never add a separate line named after the bill.
+            skipped += 1
+            continue
         if bill.id in linked or _norm_name(bill.name) in names:
             skipped += 1
             continue
@@ -645,14 +754,21 @@ async def populate_due_recurring_bills(db: AsyncSession, budget: Budget) -> int:
     Returns the number of line items added.
     """
     user_id = budget.user_id
-    bills = [b for b in await _active_bills(db, user_id) if bill_due_in_month(b, budget.month)]
-    if not bills:
+    due = [b for b in await _active_bills(db, user_id) if bill_due_in_month(b, budget.month)]
+    designated = [b for b in due if designated_line_item_name(b) is not None]
+    bills = [b for b in due if designated_line_item_name(b) is None]
+    if not due:
         return 0
     items = await _budget_line_items(db, budget)
     linked = {li.recurring_bill_id for li in items if li.recurring_bill_id is not None}
     names = {_norm_name(li.name) for li in items}
     groups = await active_groups(db, budget)
     added = 0
+    for bill in designated:
+        if _linked_sinking_fund(bill, items):
+            continue  # a sinking-fund set-aside already covers this bill
+        await _add_designated_amount(db, budget, bill, groups, items, bill.amount_cents)
+        added += 1
     for bill in bills:
         if bill.id in linked or _norm_name(bill.name) in names:
             continue
@@ -738,10 +854,60 @@ async def copy_month(db: AsyncSession, user_id: uuid.UUID, source: Budget, year:
                 )
             )
         await db.flush()
+    await _remove_source_designated_amounts(db, source, target)
     await recalculate_auto_remainder(db, user_id, target.id)
     # Recurring bills due in the target month are added even when the source month lacked them.
     await populate_due_recurring_bills(db, target)
     return target
+
+
+async def _remove_source_designated_amounts(db: AsyncSession, source: Budget, target: Budget) -> None:
+    """Undo the designated recurring bills that were folded into the source month's line items.
+
+    Copied planned amounts include every designated bill that was due in the source month (and
+    existed when the source month was created). Subtracting those amounts leaves the item's base
+    planned amount; populate_due_recurring_bills then adds the designated bills due in the target
+    month on top. So a due-month spike never carries into the next month, and a monthly
+    designated bill is never added twice. The result is floored at 0.
+    """
+    await db.refresh(source, ["created_at"])
+    src_created = _aware(source.created_at)
+    bills = [
+        b
+        for b in await _active_bills(db, source.user_id)
+        if designated_line_item_name(b) is not None and bill_due_in_month(b, source.month)
+    ]
+    if not bills:
+        return
+    src_items = await _budget_line_items(db, source)
+    src_groups = await active_groups(db, source)
+    tgt_items = await _budget_line_items(db, target)
+    tgt_groups = await active_groups(db, target)
+    changed = False
+    for bill in bills:
+        created = _aware(bill.created_at)
+        if (
+            bill.cadence == "monthly"
+            and created is not None
+            and src_created is not None
+            and created > src_created
+        ):
+            # A monthly bill added after the source month existed was never folded into it.
+            # Periodic bills are always removed when the source month was one of their due months.
+            continue
+        if _linked_sinking_fund(bill, src_items):
+            continue
+        src_li = _find_designated_item(bill, src_groups, src_items)
+        if src_li is None or src_li.archived_at is not None:
+            continue  # the source month no longer carries this bill's amount
+        tgt_li = _find_designated_item(bill, tgt_groups, tgt_items)
+        if tgt_li is None:
+            continue
+        tgt_li.planned_cents = max(0, tgt_li.planned_cents - bill.amount_cents)
+        tgt_li.version += 1
+        changed = True
+    if changed:
+        await db.flush()
 
 
 def _skip_copied_periodic_bill(li: LineItem, periodic_bills: list[RecurringBill], target_month: int) -> bool:
@@ -751,6 +917,8 @@ def _skip_copied_periodic_bill(li: LineItem, periodic_bills: list[RecurringBill]
     if li.is_sinking_fund or not periodic_bills:
         return False
     for bill in periodic_bills:
+        if designated_line_item_name(bill) is not None:
+            continue  # designated bills are adjusted by amount, never dropped wholesale
         if li.recurring_bill_id == bill.id or _norm_name(li.name) == _norm_name(bill.name):
             return target_month not in due_months_for_bill(bill.cadence, bill.due_month)
     return False

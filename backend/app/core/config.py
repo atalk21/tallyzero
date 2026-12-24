@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     simplefin_auto_sync_enabled: bool = True
     simplefin_session_sync_cooldown_minutes: int = 60
     simplefin_auto_sync_check_minutes: int = 15
+    # IANA timezone (e.g. "America/New_York") used to turn bank timestamps into calendar dates.
+    # Empty: fall back to the TZ environment variable, then the container's local timezone, then UTC.
+    app_timezone: str = ""
 
     auth_rate_limit_enabled: bool = True
     auth_rate_limit_default: str = "60/minute"

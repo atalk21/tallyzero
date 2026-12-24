@@ -182,8 +182,14 @@ class RecurringBillCreate(_Strict):
     cadence: RecurringCadence = "monthly"
     due_month: int | None = Field(default=None, ge=1, le=12)
     last_paid_amount_cents: Cents | None = None
+    line_item_name: str | None = Field(default=None, max_length=120)
     is_active: bool = True
     id: uuid.UUID | None = None
+
+    @field_validator("line_item_name")
+    @classmethod
+    def _blank_line_item_create(cls, v: str | None) -> str | None:
+        return (v or "").strip() or None
 
 
 class RecurringBillUpdate(_Strict):
@@ -195,7 +201,13 @@ class RecurringBillUpdate(_Strict):
     cadence: RecurringCadence | None = None
     due_month: int | None = Field(default=None, ge=1, le=12)
     last_paid_amount_cents: Cents | None = None
+    line_item_name: str | None = Field(default=None, max_length=120)
     is_active: bool | None = None
+
+    @field_validator("line_item_name")
+    @classmethod
+    def _blank_line_item_update(cls, v: str | None) -> str | None:
+        return (v or "").strip() or None
 
 
 class RecurringBillOut(BaseModel):
@@ -209,6 +221,7 @@ class RecurringBillOut(BaseModel):
     last_paid_amount_cents: int | None
     monthly_set_aside_cents: int
     next_due_date: date
+    line_item_name: str | None = None
     is_active: bool
     version: int
     created_at: datetime

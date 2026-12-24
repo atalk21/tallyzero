@@ -158,7 +158,7 @@ Designed for both the React web app and the Phase 2 Android client:
   auto-detected liquidity transfers (Share/Savings transfers, never Loan payments) into dedicated
   `Transfers` / `Transfers (In)` groups.
 - Endpoints under /api/v1/simplefin: GET /status, POST /connect, DELETE /connection, GET /accounts,
-  PUT /account, PUT /settings, POST /preview, POST /commit, POST /sync (?if_stale=true for
+  PUT /account, PUT /settings, POST /preview, POST /commit, POST /sync (?if_stale=true or ?mode=session for
   session start), POST /reclassify-transfers (idempotent backfill).
 - Pending transactions (migration 0007): `transactions.is_pending` (default false) and
   `transactions.simplefin_account_id` (the SimpleFIN account a bank import came from; stored import

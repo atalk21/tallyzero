@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -106,9 +107,14 @@ fun ReportsScreen(
         }
     }
 
+    // Nested inside MainShellScreen's Scaffold, which already pads for the status bar,
+    // the bottom NavigationBar and the system navigation bar. The default
+    // contentWindowInsets would apply the system bar insets a second time, leaving a
+    // solid band (as tall as the system navigation bar) that clips the report.
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { innerPadding ->
         PullToRefreshBox(
             isRefreshing = state.isRefreshing || state.syncStatus.isSyncing,

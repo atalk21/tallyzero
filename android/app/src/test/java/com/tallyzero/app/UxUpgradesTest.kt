@@ -275,7 +275,7 @@ class UxUpgradesTest {
 
         // Open with Room at v2 using MIGRATION_1_2 (no destructive fallback!)
         val migratedDb = Room.databaseBuilder(context, TallyZeroDatabase::class.java, dbName)
-            .addMigrations(TallyZeroDatabase.MIGRATION_1_2)
+            .addMigrations(TallyZeroDatabase.MIGRATION_1_2, TallyZeroDatabase.MIGRATION_2_3)
             .allowMainThreadQueries()
             .build()
 

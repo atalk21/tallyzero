@@ -9,9 +9,11 @@ import com.tallyzero.app.core.network.ApiErrorParser
 import com.tallyzero.app.core.network.BudgetApi
 import com.tallyzero.app.core.network.NetworkFactory
 import com.tallyzero.app.core.network.RecurringApi
+import com.tallyzero.app.core.network.SimpleFinApi
 import com.tallyzero.app.core.network.SyncApi
 import com.tallyzero.app.core.network.SyncChangeDto
 import com.tallyzero.app.core.network.TransactionApi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,6 +55,9 @@ sealed interface SyncResult {
     data class Error(val message: String) : SyncResult
 }
 
+// Query value for POST /simplefin/sync that respects the auto-sync setting and cooldown.
+const val SESSION_BANK_SYNC_MODE = "session"
+
 class SyncEngine(
     private val db: TallyZeroDatabase,
     private val syncApi: SyncApi,
@@ -62,8 +67,10 @@ class SyncEngine(
     private val okHttpClient: OkHttpClient,
     private val json: Json = NetworkFactory.createJson(),
     private val clockEpochMs: () -> Long = { System.currentTimeMillis() },
+    private val simpleFinApi: SimpleFinApi? = null,
 ) {
     private val syncMutex = Mutex()
+
     private val _isSyncing = MutableStateFlow(false)
 
     val statusFlow: Flow<SyncStatus> = combine(
@@ -123,6 +130,11 @@ class SyncEngine(
                 )
             }
 
+            // Ask the server to refresh bank data first so the pull below includes anything
+            // SimpleFIN imported. Best effort: not connected, disabled, cooling down or
+            // unreachable must never stop the local sync with the TallyZero server.
+            requestBankRefreshBestEffort()
+
             val currentState = db.syncDao().getSyncState() ?: SyncStateEntity()
             val pulledChanges = if (currentState.lastSeq == 0L) {
                 hydrateInitialState()
@@ -156,6 +168,21 @@ class SyncEngine(
             SyncResult.Error(msg)
         } finally {
             _isSyncing.value = false
+        }
+    }
+
+    /**
+     * Best-effort session-mode SimpleFIN refresh. Returns true when the server reports it
+     * synced. Every failure (404 not connected, 4xx, 429, offline, bad payload) is swallowed.
+     */
+    internal suspend fun requestBankRefreshBestEffort(): Boolean {
+        val api = simpleFinApi ?: return false
+        return try {
+            api.triggerSync(mode = SESSION_BANK_SYNC_MODE).synced
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            false
         }
     }
 

@@ -53,7 +53,7 @@ async def test_health_reports_database_ok(client):
     body = resp.json()
     assert body["status"] == "ok"
     assert body["database"] == "ok"
-    assert body["schema_revision"] == "0009"
+    assert body["schema_revision"] == "0011"
 
 
 async def test_openapi_schema_is_served(client):

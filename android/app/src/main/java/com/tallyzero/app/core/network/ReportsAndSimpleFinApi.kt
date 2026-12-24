@@ -137,5 +137,7 @@ interface SimpleFinApi {
     @POST("api/v1/simplefin/sync")
     suspend fun triggerSync(
         @Query("if_stale") ifStale: Boolean = false,
+        @Query("mode") mode: String? = null,
     ): SimpleFinSyncResponseDto
+
 }

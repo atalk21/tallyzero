@@ -88,7 +88,14 @@ fun MainShellScreen(
                             selectedTab = tab
                         },
                         icon = { Icon(tab.icon, contentDescription = tab.label) },
-                        label = { Text(tab.label, maxLines = 1) },
+                        label = {
+                            Text(
+                                tab.label,
+                                maxLines = 1,
+                                softWrap = false,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        },
                     )
                 }
             }

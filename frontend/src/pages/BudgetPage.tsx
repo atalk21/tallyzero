@@ -45,6 +45,12 @@ import {
   type BudgetMetric,
 } from "../lib/budgetMetric";
 import { getActiveMonth, saveActiveMonth } from "../lib/activeMonth";
+import {
+  describeAutoSync,
+  isBankBalanceStale,
+  isCurrentCalendarMonth,
+  summarizePending,
+} from "../lib/bankStatus";
 import { useToast } from "../context/ToastContext";
 import { Modal } from "../components/Modal";
 import { BudgetActionsMenu } from "../components/BudgetActionsMenu";
@@ -58,6 +64,7 @@ export function BudgetPage() {
     queryKey: ["simplefin", "status"],
     queryFn: () => api.simplefinStatus(),
     staleTime: 60_000,
+    refetchOnWindowFocus: true,
   });
   const { pushToast } = useToast();
   const navigate = useNavigate();
@@ -484,6 +491,12 @@ export function BudgetPage() {
   };
 
   const budget = budgetQuery.data;
+  const pendingTxQuery = useQuery({
+    queryKey: ["transactions", "pending", budget?.id],
+    queryFn: () => api.listTransactions({ budget_id: budget!.id, is_pending: true, limit: 200 }),
+    enabled: Boolean(budget?.id && bankStatus.data?.connected),
+  });
+  const pendingSummary = summarizePending(pendingTxQuery.data?.items ?? []);
   const zb = budget ? getZeroBasedStatus(budget.left_to_budget_cents, budget.currency_code) : null;
 
   const otherMonths: BudgetSummary[] = (budgetsQuery.data ?? [])
@@ -797,6 +810,8 @@ export function BudgetPage() {
                     const hasAvailable = bank.last_available_balance_cents !== null;
                     const target = hasAvailable ? bank.last_available_balance_cents! : bank.last_balance_cents!;
                     const diff = bank.pending_difference_cents;
+                    const viewingCurrent = isCurrentCalendarMonth({ year: budget.year, month: budget.month });
+                    const stale = isBankBalanceStale(bank.last_synced_at);
                     return (
                       <div className="mt-1.5 space-y-1">
                         <p
@@ -827,11 +842,46 @@ export function BudgetPage() {
                             <>Bank Actual {formatCents(target, budget.currency_code)}</>
                           )}
                         </p>
-                        {budget.checking_balance_cents !== target ? (
+                        {pendingSummary.count > 0 && (
+                          <p
+                            className="figures text-[11px] leading-snug text-[#64748B]"
+                            title="Pending bank transactions recorded in this budget month. They are included in Checking Balance so it follows Bank Available."
+                          >
+                            {pendingSummary.count} pending in TallyZero:{" "}
+                            {formatCents(pendingSummary.holds_cents, budget.currency_code)} on hold
+                          </p>
+                        )}
+                        {bank.connected && (
+                          <p
+                            className={
+                              "text-[11px] leading-snug " +
+                              (bank.last_sync_error || !bank.auto_sync_enabled ? "text-[#B45309]" : "text-[#64748B]")
+                            }
+                            title={describeAutoSync(bank)}
+                          >
+                            {bank.auto_sync_enabled ? "Auto-sync on" : "Auto-sync off"}
+                            {" \u00b7 Last bank sync "}
+                            {bank.last_synced_at ? new Date(bank.last_synced_at).toLocaleString() : "never"}
+                            {bank.last_sync_error ? " \u00b7 " + bank.last_sync_error : ""}
+                          </p>
+                        )}
+                        {!viewingCurrent ? (
+                          <p className="text-[11px] leading-snug text-[#64748B]">
+                            Bank balance is current, so matching is only offered on the current month.
+                          </p>
+                        ) : budget.checking_balance_cents !== target ? (
                           <button
                             type="button"
                             disabled={savingStartBal}
                             onClick={() => {
+                              if (
+                                stale &&
+                                !window.confirm(
+                                  "The bank balance was last synced more than a day ago and may be out of date. Match it anyway?"
+                                )
+                              ) {
+                                return;
+                              }
                               const newStarting =
                                 target -
                                 (budget.actual_income_cents -
@@ -847,6 +897,12 @@ export function BudgetPage() {
                           <p className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0F766E]">
                             <Check className="h-3 w-3" />
                             Matches {hasAvailable ? "Bank Available" : "Bank Actual"}
+                          </p>
+                        )}
+                        {viewingCurrent && (
+                          <p className="text-[11px] leading-snug text-[#64748B]">
+                            Only match once every recent bank transaction has synced. If the bank is ahead of
+                            SimpleFIN, a charge missing here gets subtracted twice after it arrives.
                           </p>
                         )}
                       </div>

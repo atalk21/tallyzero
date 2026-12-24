@@ -23,6 +23,7 @@ data class RecurringBillDto(
     @SerialName("last_paid_amount_cents") val lastPaidAmountCents: Long? = null,
     @SerialName("monthly_set_aside_cents") val monthlySetAsideCents: Long? = null,
     @SerialName("next_due_date") val nextDueDate: String? = null,
+    @SerialName("line_item_name") val lineItemName: String? = null,
     @SerialName("is_active") val isActive: Boolean = true,
     val version: Int = 1,
     @SerialName("created_at") val createdAt: String = "",
@@ -38,6 +39,7 @@ data class RecurringBillCreateRequestDto(
     val cadence: String = "monthly",
     @SerialName("due_month") val dueMonth: Int? = null,
     @SerialName("last_paid_amount_cents") val lastPaidAmountCents: Long? = null,
+    @SerialName("line_item_name") val lineItemName: String? = null,
     @SerialName("is_active") val isActive: Boolean = true,
     val id: String? = null,
 )
@@ -52,6 +54,8 @@ data class RecurringBillUpdateRequestDto(
     val cadence: String? = null,
     @SerialName("due_month") val dueMonth: Int? = null,
     @SerialName("last_paid_amount_cents") val lastPaidAmountCents: Long? = null,
+    /** Empty string clears the designation (nulls are omitted from JSON). */
+    @SerialName("line_item_name") val lineItemName: String? = null,
     @SerialName("is_active") val isActive: Boolean? = null,
 )
 

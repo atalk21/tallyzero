@@ -37,6 +37,7 @@ data class RecurringUiState(
     val isWorking: Boolean = false,
     val message: String? = null,
     val error: String? = null,
+    val budgetItemOptions: List<BudgetItemOption> = emptyList(),
 )
 
 private data class LocalRecurringState(
@@ -65,8 +66,8 @@ class RecurringViewModel(
         repository.observeRecurringBills(),
         sinkingFundsFlow,
         syncEngine.conflictsFlow,
-        local,
-    ) { month, bills, fundsState, conflicts, localState ->
+        combine(local, repository.observeBudgetItemOptions()) { l, o -> l to o },
+    ) { month, bills, fundsState, conflicts, (localState, options) ->
         RecurringUiState(
             activeMonth = month,
             activeBudget = fundsState.budget,
@@ -78,6 +79,7 @@ class RecurringViewModel(
             isWorking = localState.isWorking,
             message = localState.message,
             error = localState.error,
+            budgetItemOptions = options,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -121,6 +123,7 @@ class RecurringViewModel(
         cadence: String = RecurringCalculations.CADENCE_MONTHLY,
         dueMonth: Int? = null,
         lastPaidAmountCents: Long? = null,
+        lineItemName: String? = null,
     ) {
         runAction("Recurring bill added") {
             repository.createBill(
@@ -132,6 +135,7 @@ class RecurringViewModel(
                 cadence = cadence,
                 dueMonth = dueMonth,
                 lastPaidAmountCents = lastPaidAmountCents,
+                lineItemName = lineItemName,
             )
         }
     }
@@ -146,6 +150,7 @@ class RecurringViewModel(
         cadence: String = existing.cadence,
         dueMonth: Int? = existing.dueMonth,
         lastPaidAmountCents: Long? = existing.lastPaidAmountCents,
+        lineItemName: String? = existing.lineItemName,
     ) {
         runAction("Recurring bill updated") {
             repository.updateBill(
@@ -158,6 +163,7 @@ class RecurringViewModel(
                 cadence = cadence,
                 dueMonth = dueMonth,
                 lastPaidAmountCents = lastPaidAmountCents,
+                lineItemName = lineItemName,
             )
         }
     }

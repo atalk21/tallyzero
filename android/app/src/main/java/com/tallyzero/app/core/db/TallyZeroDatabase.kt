@@ -21,7 +21,7 @@ import kotlinx.coroutines.withContext
         SyncStateEntity::class,
         PendingMutationEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class TallyZeroDatabase : RoomDatabase() {
@@ -77,13 +77,23 @@ abstract class TallyZeroDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v1.2.2: recurring_bills.line_item_name (optional designated budget line item).
+         * Existing cached rows keep all their data and get NULL (legacy behaviour).
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE recurring_bills ADD COLUMN line_item_name TEXT")
+            }
+        }
+
         fun create(context: Context): TallyZeroDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 TallyZeroDatabase::class.java,
                 DB_NAME,
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .fallbackToDestructiveMigration()
                 .build()
     }

@@ -160,6 +160,7 @@ class CsvCommitResponse(BaseModel):
     imported_count: int
     skipped_duplicate_count: int
     updated_pending_count: int = 0
+    removed_pending_count: int = 0
     transactions: list[TransactionOut]
     transaction_ids: list[uuid.UUID] = Field(default_factory=list)
     budgets_created: list[str] = Field(default_factory=list)

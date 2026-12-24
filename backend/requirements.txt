@@ -12,6 +12,8 @@ pyotp==2.9.0
 slowapi==0.1.9
 email-validator==2.2.0
 cryptography==44.0.3
+# IANA timezone database for zoneinfo (python:3.12-slim ships no system tzdata)
+tzdata==2025.2
 
 # Development / tests
 pytest==8.3.4

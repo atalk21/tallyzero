@@ -448,6 +448,7 @@ export const api = {
     line_item_id?: string;
     kind?: TxKind;
     is_transfer?: boolean;
+    is_pending?: boolean;
     q?: string;
     from_date?: string;
     to_date?: string;
@@ -508,6 +509,7 @@ export const api = {
     cadence?: RecurringCadence;
     due_month?: number | null;
     last_paid_amount_cents?: number | null;
+    line_item_name?: string | null;
     is_active?: boolean;
   }) => apiFetch<RecurringBillOut>("/recurring-bills", { method: "POST", body }),
   updateRecurringBill: (
@@ -521,6 +523,7 @@ export const api = {
       cadence?: RecurringCadence;
       due_month?: number | null;
       last_paid_amount_cents?: number | null;
+      line_item_name?: string | null;
       is_active?: boolean;
     }
   ) => apiFetch<RecurringBillOut>(`/recurring-bills/${billId}`, { method: "PATCH", body }),

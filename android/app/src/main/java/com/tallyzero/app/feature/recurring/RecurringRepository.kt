@@ -16,6 +16,7 @@ import com.tallyzero.app.core.sync.SyncMappers
 import com.tallyzero.app.feature.budget.BudgetRepository
 import com.tallyzero.app.feature.budget.RepoResult
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -41,6 +42,20 @@ data class SinkingFundsMonthState(
     val budget: BudgetEntity?,
     val funds: List<SinkingFundRow>,
 )
+
+data class BudgetItemOption(
+    val groupName: String,
+    val lineItemName: String,
+) {
+    val label: String get() = "$groupName / $lineItemName"
+}
+
+/** Display label of the budget item a bill feeds (its own name when nothing is designated). */
+fun designatedBudgetItemLabel(bill: RecurringBillEntity): String {
+    val group = bill.categoryGroupName?.trim()?.ifBlank { null } ?: "Bills"
+    val item = bill.lineItemName?.trim()?.ifBlank { null } ?: bill.name
+    return "$group / $item"
+}
 
 class RecurringRepository(
     private val db: TallyZeroDatabase,
@@ -102,6 +117,7 @@ class RecurringRepository(
         cadence: String = RecurringCalculations.CADENCE_MONTHLY,
         dueMonth: Int? = null,
         lastPaidAmountCents: Long? = null,
+        lineItemName: String? = null,
     ): RepoResult<RecurringBillEntity> {
         val cleanName = name.trim()
         if (cleanName.isEmpty()) return RepoResult.Error("Bill name is required")
@@ -115,6 +131,7 @@ class RecurringRepository(
         val id = UUID.randomUUID().toString()
         val now = Instant.now().toString()
         val cleanGroup = categoryGroupName?.trim()?.ifBlank { null }
+        val cleanLineItem = lineItemName?.trim()?.ifBlank { null }
 
         val optimistic = RecurringBillEntity(
             id = id,
@@ -125,6 +142,7 @@ class RecurringRepository(
             cadence = cadence,
             dueMonth = resolvedDueMonth,
             lastPaidAmountCents = lastPaidAmountCents,
+            lineItemName = cleanLineItem,
             isActive = isActive,
             version = 1,
             createdAt = now,
@@ -141,6 +159,7 @@ class RecurringRepository(
             cadence = cadence,
             dueMonth = resolvedDueMonth,
             lastPaidAmountCents = lastPaidAmountCents,
+            lineItemName = cleanLineItem,
             isActive = isActive,
             id = id,
         )
@@ -184,6 +203,7 @@ class RecurringRepository(
         cadence: String = existing.cadence,
         dueMonth: Int? = existing.dueMonth,
         lastPaidAmountCents: Long? = existing.lastPaidAmountCents,
+        lineItemName: String? = existing.lineItemName,
     ): RepoResult<RecurringBillEntity> {
         val cleanName = name.trim()
         if (cleanName.isEmpty()) return RepoResult.Error("Bill name is required")
@@ -196,6 +216,7 @@ class RecurringRepository(
 
         val now = Instant.now().toString()
         val cleanGroup = categoryGroupName?.trim()?.ifBlank { null }
+        val cleanLineItem = lineItemName?.trim()?.ifBlank { null }
 
         val optimistic = existing.copy(
             name = cleanName,
@@ -205,6 +226,7 @@ class RecurringRepository(
             cadence = cadence,
             dueMonth = resolvedDueMonth,
             lastPaidAmountCents = lastPaidAmountCents,
+            lineItemName = cleanLineItem,
             isActive = isActive,
             updatedAt = now,
         )
@@ -219,6 +241,8 @@ class RecurringRepository(
             cadence = cadence,
             dueMonth = resolvedDueMonth,
             lastPaidAmountCents = lastPaidAmountCents,
+            // "" tells the server to clear a previous designation.
+            lineItemName = cleanLineItem ?: "",
             isActive = isActive,
         )
 
@@ -297,6 +321,29 @@ class RecurringRepository(
             RepoResult.Error(e.message ?: "Failed to apply recurring bills")
         }
     }
+
+    /** Group / line-item choices from the latest cached budget, for the Budget Item picker. */
+    fun observeBudgetItemOptions(): Flow<List<BudgetItemOption>> =
+        combine(
+            budgetDao.observeLiveBudgets(),
+            budgetDao.observeAllLiveLineItems(),
+        ) { budgets, items ->
+            val latest = budgets.maxWithOrNull(compareBy<BudgetEntity> { it.year }.thenBy { it.month })
+                ?: return@combine emptyList()
+            val groups = budgetDao.getGroupsForBudget(latest.id)
+                .filter { it.deletedAt == null && it.kind != "income" }
+                .associateBy { it.id }
+            val seen = HashSet<String>()
+            items.filter { it.budgetId == latest.id && it.deletedAt == null && it.archivedAt == null }
+                .sortedBy { it.sortOrder }
+                .mapNotNull { li ->
+                    val g = groups[li.groupId] ?: return@mapNotNull null
+                    val key = g.name.trim().lowercase() + "|" + li.name.trim().lowercase()
+                    if (!seen.add(key)) return@mapNotNull null
+                    BudgetItemOption(groupName = g.name, lineItemName = li.name)
+                }
+                .sortedWith(compareBy({ it.groupName.lowercase() }, { it.lineItemName.lowercase() }))
+        }
 
     private suspend fun persistBudgetDetail(detail: BudgetDetailDto) {
         val budget = SyncMappers.budgetFromDetail(detail)

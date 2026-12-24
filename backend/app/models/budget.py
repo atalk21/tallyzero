@@ -130,6 +130,9 @@ class RecurringBill(UUIDPrimaryKeyMixin, SyncMixin, Base):
     cadence: Mapped[str] = mapped_column(String(16), nullable=False, server_default=text("'monthly'"))
     due_month: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
     last_paid_amount_cents: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # Optional designated budget line item (inside category_group_name) this bill is added to.
+    # NULL means the bill gets a line item named after itself (legacy behaviour).
+    line_item_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
 
 

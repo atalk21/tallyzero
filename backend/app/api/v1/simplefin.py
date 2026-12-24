@@ -32,7 +32,7 @@ from app.services import simplefin as sf
 from app.services import simplefin_pending as pend
 from app.services import merchant_rules as msvc
 from app.services import transactions as tsvc
-from app.services.simplefin_sync import get_connection, run_auto_sync_for_user, utcnow
+from app.services.simplefin_sync import get_connection, run_auto_sync_for_user, sync_window_start, utcnow
 
 router = APIRouter(prefix="/simplefin", tags=["simplefin"])
 
@@ -115,15 +115,8 @@ async def simplefin_accounts(user: User = Depends(get_current_user), db: AsyncSe
     conn = await _require_connection(db, user.id)
     data = await sf.fetch_accounts(decrypt_totp_secret(conn.access_url_enc), balances_only=True)
     accounts = sf.normalize_accounts(data)
-    if conn.selected_account_id:
-        matched = next((a for a in accounts if a["id"] == conn.selected_account_id), None)
-        if matched is not None:
-            if matched["balance_cents"] is not None:
-                conn.last_balance_cents = matched["balance_cents"]
-                conn.last_balance_date = matched["balance_date"]
-            if matched["available_balance_cents"] is not None:
-                conn.last_available_balance_cents = matched["available_balance_cents"]
-            await db.commit()
+    # Listing accounts is read-only: stored bank balances are only refreshed by a real
+        # sync (or connect), so Bank Available never moves without the ledger being reconciled.
     return {"accounts": _public_accounts(accounts), "errors": sf.collect_errors(data)}
 
 
@@ -132,6 +125,9 @@ async def simplefin_select_account(
     body: SimplefinAccountSelect, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ) -> dict:
     conn = await _require_connection(db, user.id)
+    if conn.selected_account_id is None:
+        # First time an account is chosen: make sure automatic sync is on by default.
+        conn.auto_sync_enabled = True
     conn.selected_account_id = body.account_id
     conn.selected_account_name = body.account_name
     await db.commit()
@@ -236,14 +232,8 @@ async def simplefin_preview(
                 r["status"] = "update"
                 continue
         r["status"] = "pending" if r["is_pending"] else "new"
-    conn.last_synced_at = utcnow()
-    if account_id == conn.selected_account_id or conn.selected_account_id is None:
-        if account["balance_cents"] is not None:
-            conn.last_balance_cents = account["balance_cents"]
-            conn.last_balance_date = account["balance_date"]
-        if account["available_balance_cents"] is not None:
-            conn.last_available_balance_cents = account["available_balance_cents"]
-    await db.commit()
+    # A preview imports and reconciles nothing, so it must not advance last_synced_at (which
+    # would postpone the next automatic sync) or refresh the stored bank balances.
     valid = [r for r in rows if not r["error"]]
     return {
         "account_id": account_id,
@@ -343,7 +333,7 @@ async def simplefin_commit(
                 present_hashes=body_hashes,
             )
             if match is not None:
-                await pend.upgrade_changed_id(db, match, import_hash=r.import_hash, occurred_on=r.occurred_on)
+                await pend.upgrade_changed_id(db, match, import_hash=r.import_hash, occurred_on=r.occurred_on, total_cents=r.total_cents)
                 claimed.add(match.id)
                 touched.append(match)
                 updated_pending += 1
@@ -377,6 +367,10 @@ async def simplefin_commit(
         )
         await db.flush()
         created.append(tx)
+    removed_pending = 0
+    if conn is not None and account_id:
+        removed_pending = await _cleanup_vanished_after_commit(db, user.id, conn, account_id)
+
     for tx in created + touched:
         await db.refresh(tx)
     out = await tsvc.load_outputs(db, user.id, created)
@@ -385,18 +379,62 @@ async def simplefin_commit(
         "imported_count": len(created),
         "skipped_duplicate_count": skipped,
         "updated_pending_count": updated_pending,
+        "removed_pending_count": removed_pending,
         "transactions": out,
     }
+
+
+async def _cleanup_vanished_after_commit(
+    db: AsyncSession, user_id: uuid.UUID, conn: SimplefinConnection, account_id: str
+) -> int:
+    """Drop stored pending holds of the selected account that SimpleFIN no longer returns.
+
+    The commit body only carries the rows the user chose to import, so it cannot say which
+    holds vanished. A fresh full-window read of the selected account is used instead, and
+    cleanup only runs when that account came back cleanly. Any failure here is ignored so
+    the import itself still succeeds.
+    """
+    from app.services.simplefin_sync import utcnow as _now
+
+    now = _now()
+    start = sync_window_start(now)
+    try:
+        data = await sf.fetch_accounts(
+            decrypt_totp_secret(conn.access_url_enc),
+            start_date=int(start.timestamp()),
+            end_date=int((now + timedelta(days=1)).timestamp()),
+            account_id=account_id,
+            include_pending=True,
+        )
+    except Exception:  # provider unreachable: leave pending rows as they are
+        return 0
+    account = next((a for a in sf.normalize_accounts(data) if a["id"] == account_id), None)
+    if account is None or not sf.selected_account_returned_cleanly(data, account_id, account["_raw"]):
+        return 0
+    tracker = pend.SyncTracker()
+    for r in sf.transaction_rows(user_id, account["_raw"], include_pending=True):
+        if r["import_hash"]:
+            tracker.seen_hashes.add(r["import_hash"])
+    return await pend.remove_vanished_pending(
+        db, user_id, account_id=account_id, window_start=start.date(), tracker=tracker
+    )
 
 
 @router.post("/sync", response_model=SimplefinSyncResponse)
 async def simplefin_sync(
     if_stale: bool = Query(default=False),
+    mode: str | None = Query(default=None, pattern="^(manual|session)$"),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    result = await run_auto_sync_for_user(db, user.id, mode="session" if if_stale else "manual")
-    return result
+    """Sync the selected SimpleFIN account.
+
+    Default (manual, e.g. Sync Now) always contacts SimpleFIN. `mode=session` or the older
+    `if_stale=true` respects the automatic-sync setting and the session cooldown, so apps can
+    call it on open or on a timer without hammering the provider.
+    """
+    session_mode = mode == "session" or (mode is None and if_stale)
+    return await run_auto_sync_for_user(db, user.id, mode="session" if session_mode else "manual")
 
 
 @router.post("/reclassify-transfers", response_model=SimplefinReclassifyResponse)

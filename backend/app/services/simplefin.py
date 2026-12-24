@@ -11,6 +11,8 @@ Uses only the Python standard library. The Access URL and Setup Token are never 
 
 import asyncio
 import base64
+import logging
+import os
 import binascii
 import hashlib
 import ipaddress
@@ -19,7 +21,8 @@ import socket
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timezone, tzinfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
@@ -217,6 +220,42 @@ def collect_errors(data: dict[str, Any]) -> list[str]:
     return out
 
 
+def _error_entries(data: dict[str, Any]) -> list[Any]:
+    return list(data.get("errlist") or []) + list(data.get("errors") or [])
+
+
+def selected_account_returned_cleanly(
+    data: dict[str, Any], account_id: str, raw_account: dict[str, Any] | None
+) -> bool:
+    """Whether dropped pending holds of the selected account can safely be cleaned up.
+
+    SimpleFIN can attach warnings about other institutions or accounts to a response that
+    still contains the selected account in full. Those must not block cleanup. Cleanup is
+    skipped when the selected account is missing, when an error names the selected account
+    or its connection, or when an unstructured/top-level error is present (it may mean the
+    institution's data is incomplete).
+    """
+    if raw_account is None:
+        return False
+    conn_id = raw_account.get("conn_id")
+    conn_id = str(conn_id) if conn_id is not None else None
+    for e in _error_entries(data):
+        if not isinstance(e, dict):
+            return False
+        e_acct = e.get("account_id")
+        e_conn = e.get("conn_id")
+        if e_acct is not None:
+            if str(e_acct) == str(account_id):
+                return False
+            continue  # an error about a different account
+        if e_conn is not None:
+            if conn_id is None or str(e_conn) == conn_id:
+                return False
+            continue  # an error about a different institution connection
+        return False  # top-level error
+    return True
+
+
 def parse_amount_cents(value: Any) -> int | None:
     """Parse a SimpleFIN numeric string to integer cents (ROUND_HALF_UP to 0.01)."""
     if value is None:
@@ -324,12 +363,79 @@ def is_pending_transaction(t: dict[str, Any]) -> bool:
     return bool(t.get("pending")) or _is_zero_epoch(t.get("posted"))
 
 
-def transaction_date(t: dict[str, Any]) -> date:
-    """Posted date when posted; otherwise the transaction date; otherwise today (UTC)."""
-    when = epoch_to_datetime(t.get("posted")) or epoch_to_datetime(t.get("transacted_at"))
-    if when is not None:
-        return when.date()
-    return datetime.now(timezone.utc).date()
+logger = logging.getLogger(__name__)
+
+_SECONDS_PER_DAY = 86_400
+
+
+def _zone(name: str | None) -> tzinfo | None:
+    name = (name or "").strip().lstrip(":")
+    if not name:
+        return None
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        logger.warning("Unknown timezone %r; falling back to the next timezone source.", name)
+        return None
+
+
+def app_timezone() -> tzinfo:
+    """Timezone for bank calendar dates: APP_TIMEZONE, then TZ, then the local timezone, then UTC."""
+    configured = None
+    try:
+        from app.core.config import get_settings
+
+        configured = get_settings().app_timezone
+    except Exception:  # settings unavailable (e.g. bare script use)
+        configured = None
+    for candidate in (configured, os.environ.get("APP_TIMEZONE"), os.environ.get("TZ")):
+        zone = _zone(candidate)
+        if zone is not None:
+            return zone
+    return datetime.now().astimezone().tzinfo or timezone.utc
+
+
+def local_today(tz: tzinfo | None = None, now: datetime | None = None) -> date:
+    tz = tz or app_timezone()
+    now = now or datetime.now(timezone.utc)
+    return now.astimezone(tz).date()
+
+
+def _epoch_int(value: Any) -> int | None:
+    try:
+        ts = int(value)
+    except (TypeError, ValueError):
+        return None
+    return ts if ts > 0 else None
+
+
+def transaction_date(
+    t: dict[str, Any], *, tz: tzinfo | None = None, today: date | None = None
+) -> date:
+    """Calendar date of a SimpleFIN transaction in the app timezone.
+
+    * Pending holds: SimpleFIN often stamps them at midnight UTC of the *next* day (or with the
+      real authorization time, which after early evening in US timezones is already the next UTC
+      day). Convert to the app timezone, then clamp to today so a hold never shows a future date.
+    * Posted rows stamped exactly at midnight UTC are treated as date-only values and keep their
+      UTC calendar date, so they are not moved to the previous day in western timezones.
+    * Other posted rows (e.g. noon UTC date-only stamps or real posting times) use the app
+      timezone's calendar date.
+    """
+    tz = tz or app_timezone()
+    pending = is_pending_transaction(t)
+    ts = _epoch_int(t.get("posted")) or _epoch_int(t.get("transacted_at"))
+    today = today or local_today(tz)
+    if ts is None:
+        return today
+    when = datetime.fromtimestamp(ts, tz=timezone.utc)
+    if not pending and ts % _SECONDS_PER_DAY == 0:
+        result = when.date()
+    else:
+        result = when.astimezone(tz).date()
+    if pending and result > today:
+        result = today
+    return result
 
 
 def transaction_rows(user_id: Any, account: dict[str, Any], *, include_pending: bool) -> list[dict[str, Any]]:

@@ -264,6 +264,7 @@ export interface RecurringBillOut {
   last_paid_amount_cents: number | null;
   monthly_set_aside_cents: number;
   next_due_date: string;
+  line_item_name?: string | null;
   is_active: boolean;
   version: number;
   created_at: string;

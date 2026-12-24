@@ -27,7 +27,7 @@ class SimplefinConnection(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     last_balance_cents: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     last_available_balance_cents: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     last_balance_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    auto_sync_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
+    auto_sync_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
     sync_interval_hours: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("6"))
     default_expense_line_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     default_income_line_name: Mapped[str | None] = mapped_column(String(120), nullable=True)

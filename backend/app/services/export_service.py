@@ -271,6 +271,58 @@ def build_name_patterns(extra_names: Sequence[str] | None) -> list[re.Pattern[st
     return [re.compile(expr, re.I) for _, expr in raw_regexes]
 
 
+# Uppercase words that can legitimately follow a comma/colon/slash in bank memos and that
+# could also be a truncated personal name; these are left alone unless they directly follow
+# an already-scrubbed [Name] token.
+_TRUNCATED_NAME_SAFE_WORDS = frozenset(
+    {
+        "will", "mark", "bill", "rose", "grace", "hope", "jack", "jean", "dean", "drew", "earl",
+        "gene", "glen", "rick", "ross", "wade", "carl", "dale", "paul", "troy", "chase",
+        "robin", "frank", "penny", "holly", "april", "june", "august", "mason", "taylor",
+        "chris", "rich", "lane", "page", "reed", "park", "ford", "wood", "stone", "cash",
+        "card", "bank", "loan", "payment", "transfer", "deposit", "check", "checking",
+        "savings", "share", "draft", "credit", "debit", "purchase", "online", "mobile",
+        "store", "market", "shop", "from", "with", "paid", "sent", "memo", "ref", "date",
+    }
+)
+
+
+def truncated_name_prefixes(extra_names: Sequence[str] | None) -> list[str]:
+    """Uppercase-able truncated prefixes (length >= 4, shorter than the part) of each name part."""
+    out: set[str] = set()
+    for entry in extra_names or []:
+        for token in re.findall(r"[A-Za-z]{5,}", str(entry)):
+            if token.lower() in _NAME_TOKEN_STOPWORDS:
+                continue
+            for n in range(4, len(token)):
+                out.add(token[:n].upper())
+    return sorted(out, key=lambda p: (-len(p), p))
+
+
+def scrub_truncated_name_fragments(text: str, prefixes: Sequence[str]) -> str:
+    """Remove bank-truncated uppercase name fragments that follow a comma, colon or slash.
+
+    ACH memos often write the account holder as "LAST,FIRST" cut to a few letters, e.g.
+    "BROKERAGE MORGAN,ALEXA". Only ALL-CAPS fragments directly after ",", ":" or "/" are
+    considered, and a fragment that is also a common word is only removed when it follows an
+    already scrubbed [Name] (e.g. "[Name],WILL").
+    """
+    if not prefixes or not text:
+        return text
+    s = text
+    for pref in prefixes:
+        safe = pref.lower() in _TRUNCATED_NAME_SAFE_WORDS
+        lead = r"(\[Name\]\s*[,:/]\s*)" if safe else r"((?:\[Name\]|[A-Za-z]+)?\s*[,:/]\s*|(?<=\[Name\]))"
+        pat = re.compile(lead + re.escape(pref) + r"(?![A-Za-z])")
+
+        def _repl(m: re.Match[str]) -> str:
+            before = m.group(1)
+            return "[Name]" if "[Name]" in before else before + "[Name]"
+
+        s = pat.sub(_repl, s)
+    return s
+
+
 def sanitize_text_for_ai(
     text: str | None,
     extra_names: Sequence[str] | None = None,
@@ -294,6 +346,7 @@ def sanitize_text_for_ai(
     for pat in name_pats:
         s = pat.sub("[Name]", s)
     if name_pats:
+        s = scrub_truncated_name_fragments(s, truncated_name_prefixes(extra_names))
         # Collapse adjacent [Name] tokens (e.g. "[Name], [Name]" or "[Name] [Name]")
         s = re.sub(r"\[Name\](?:\s*[,/-]?\s*\[Name\])+", "[Name]", s)
     s = re.sub(r"\s+", " ", s).strip()
@@ -729,6 +782,11 @@ def _recurring_rows(ds: dict, as_of: date) -> list[dict]:
                 ).isoformat(),
                 "bill_amount_cents": b.amount_cents,
                 "monthly_contribution_cents": bsvc.monthly_set_aside_cents(b.amount_cents, b.cadence),
+                "budget_line_item": (
+                    f"{(b.category_group_name or '').strip() or 'Bills'} / {b.line_item_name.strip()}"
+                    if (getattr(b, "line_item_name", None) or "").strip()
+                    else None
+                ),
                 "amount_basis": AMOUNT_BASIS,
             }
         )
@@ -739,10 +797,11 @@ def _sanitized_highlights(
     ds: dict,
     *,
     compiled_names: Sequence[re.Pattern[str]] | None = None,
+    redact_names: Sequence[str] | None = None,
 ) -> dict:
     h = _highlights(ds)
     for e in h["largest_expenses"]:
-        e["payee"] = sanitize_text_for_ai(e["payee"], _compiled_names=compiled_names)
+        e["payee"] = sanitize_text_for_ai(e["payee"], _compiled_names=compiled_names, extra_names=redact_names)
     return h
 
 
@@ -901,19 +960,19 @@ def ai_context_json(
                 "transactions": [
                     {
                         "date": t["date"].isoformat(),
-                        "payee": sanitize_text_for_ai(t["payee"], _compiled_names=compiled_names),
+                        "payee": sanitize_text_for_ai(t["payee"], _compiled_names=compiled_names, extra_names=redact_names),
                         "kind": t["kind"],
                         "is_transfer": t["is_transfer"],
                         "is_pending": t["is_pending"],
                         "amount_cents": t["total_cents"],
                         "is_split": t["is_split"],
-                        "memo": sanitize_text_for_ai(t["memo"], _compiled_names=compiled_names),
+                        "memo": sanitize_text_for_ai(t["memo"], _compiled_names=compiled_names, extra_names=redact_names),
                         "splits": [
                             {
                                 "group": sp["group"],
                                 "line_item": sp["line_item"],
                                 "amount_cents": sp["amount_cents"],
-                                "memo": sanitize_text_for_ai(sp["memo"], _compiled_names=compiled_names),
+                                "memo": sanitize_text_for_ai(sp["memo"], _compiled_names=compiled_names, extra_names=redact_names),
                             }
                             for sp in t["splits"]
                         ],
@@ -959,7 +1018,7 @@ def ai_context_json(
         },
         "scope": _scope_info(sc),
         "overview": _month_summaries(ds, ref),
-        "highlights": _sanitized_highlights(ds, compiled_names=compiled_names),
+        "highlights": _sanitized_highlights(ds, compiled_names=compiled_names, redact_names=redact_names),
         "recurring_bills": _recurring_rows(ds, ref),
         "sinking_funds": _sinking_funds(ds),
         "months": months,
@@ -1027,7 +1086,7 @@ def ai_context_markdown(
         L.append("_No budgets exist in the selected range._")
     L.append("")
 
-    h = _sanitized_highlights(ds, compiled_names=compiled_names)
+    h = _sanitized_highlights(ds, compiled_names=compiled_names, redact_names=redact_names)
     L.append("## 3. Category & Spending Highlights")
     L.append("")
     L.append("### Top spending category groups")
@@ -1076,15 +1135,15 @@ def ai_context_markdown(
     L.append("")
     if ds["bills"]:
         L.append(
-            "| Bill | Group | Frequency | Due Day | Due Month(s) | Next Due Date | Bill Amount | Monthly Contribution | Active |"
+            "| Bill | Group | Frequency | Due Day | Due Month(s) | Next Due Date | Bill Amount | Monthly Contribution | Active | Budget Line Item |"
         )
-        L.append("|---|---|---|---:|---|---|---:|---:|---|")
+        L.append("|---|---|---|---:|---|---|---:|---:|---|---|")
         for b in _recurring_rows(ds, ref):
             due_m = "Every month" if b["cadence"] == "monthly" else ", ".join(MONTH_NAMES[x - 1] for x in b["due_months"])
             L.append(
                 f"| {md_cell(b['name'])} | {md_cell(b['group']) or '-'} | {b['frequency']} | {b['due_day']} | {due_m} | "
                 f"{b['next_due_date']} | {M(b['bill_amount_cents'])} | {M(b['monthly_contribution_cents'])} | "
-                f"{'yes' if b['is_active'] else 'no'} |"
+                f"{'yes' if b['is_active'] else 'no'} | {md_cell(b['budget_line_item']) or '-'} |"
             )
     else:
         L.append("_No recurring bills are set up._")
@@ -1181,8 +1240,8 @@ def ai_context_markdown(
             if t["is_pending"]:
                 kind_label += " [Pending]"
             L.append(
-                f"| {t['date'].isoformat()} | {md_cell(sanitize_text_for_ai(t['payee'], _compiled_names=compiled_names)) or '(no payee)'} | {kind_label} | {M(t['total_cents'])} | "
-                f"{md_cell(cat)} | {md_cell(sanitize_text_for_ai(t['memo'], _compiled_names=compiled_names))} |"
+                f"| {t['date'].isoformat()} | {md_cell(sanitize_text_for_ai(t['payee'], _compiled_names=compiled_names, extra_names=redact_names)) or '(no payee)'} | {kind_label} | {M(t['total_cents'])} | "
+                f"{md_cell(cat)} | {md_cell(sanitize_text_for_ai(t['memo'], _compiled_names=compiled_names, extra_names=redact_names))} |"
             )
         L.append("")
 

@@ -162,6 +162,8 @@ data class RecurringBillEntity(
     val cadence: String = "monthly",
     @ColumnInfo(name = "due_month") val dueMonth: Int? = null,
     @ColumnInfo(name = "last_paid_amount_cents") val lastPaidAmountCents: Long? = null,
+    /** Designated budget line item (inside categoryGroupName); null = line item named after the bill. */
+    @ColumnInfo(name = "line_item_name") val lineItemName: String? = null,
 )
 
 @Entity(

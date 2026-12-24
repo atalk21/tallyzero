@@ -277,8 +277,9 @@ fun RecurringScreen(
     if (showAddDialog) {
         RecurringBillEditorDialog(
             existing = null,
+            budgetItemOptions = state.budgetItemOptions,
             onDismiss = { showAddDialog = false },
-            onSave = { name, groupName, amountCents, dueDay, isActive, cadence, dueMonth, lastPaidCents ->
+            onSave = { name, groupName, amountCents, dueDay, isActive, cadence, dueMonth, lastPaidCents, lineItemName ->
                 viewModel.createBill(
                     name = name,
                     categoryGroupName = groupName,
@@ -288,6 +289,7 @@ fun RecurringScreen(
                     cadence = cadence,
                     dueMonth = dueMonth,
                     lastPaidAmountCents = lastPaidCents,
+                    lineItemName = lineItemName,
                 )
                 showAddDialog = false
             },
@@ -299,7 +301,8 @@ fun RecurringScreen(
         RecurringBillEditorDialog(
             existing = editing,
             onDismiss = { editTarget = null },
-            onSave = { name, groupName, amountCents, dueDay, isActive, cadence, dueMonth, lastPaidCents ->
+            budgetItemOptions = state.budgetItemOptions,
+            onSave = { name, groupName, amountCents, dueDay, isActive, cadence, dueMonth, lastPaidCents, lineItemName ->
                 viewModel.updateBill(
                     existing = editing,
                     name = name,
@@ -310,6 +313,7 @@ fun RecurringScreen(
                     cadence = cadence,
                     dueMonth = dueMonth,
                     lastPaidAmountCents = lastPaidCents,
+                    lineItemName = lineItemName,
                 )
                 editTarget = null
             },
@@ -414,6 +418,17 @@ private fun RecurringBillCard(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (!bill.lineItemName.isNullOrBlank()) {
+                        "Budget item: ${designatedBudgetItemLabel(bill)} (added on top when due)"
+                    } else {
+                        "Budget item: ${designatedBudgetItemLabel(bill)}"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -598,6 +613,7 @@ private fun EmptyStateCard(
 @Composable
 private fun RecurringBillEditorDialog(
     existing: RecurringBillEntity?,
+    budgetItemOptions: List<BudgetItemOption> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (
         name: String,
@@ -608,6 +624,7 @@ private fun RecurringBillEditorDialog(
         cadence: String,
         dueMonth: Int?,
         lastPaidAmountCents: Long?,
+        lineItemName: String?,
     ) -> Unit,
 ) {
     var name by remember { mutableStateOf(existing?.name.orEmpty()) }
@@ -620,6 +637,12 @@ private fun RecurringBillEditorDialog(
     var lastPaidCents by remember { mutableLongStateOf(existing?.lastPaidAmountCents ?: 0L) }
     var hasLastPaid by remember { mutableStateOf(existing?.lastPaidAmountCents != null) }
     var isActive by remember { mutableStateOf(existing?.isActive ?: true) }
+    var lineItemText by remember { mutableStateOf(existing?.lineItemName.orEmpty()) }
+    var budgetItemExpanded by remember { mutableStateOf(false) }
+    val budgetItemMatches = budgetItemOptions.filter {
+        lineItemText.isBlank() || it.label.contains(lineItemText.trim(), ignoreCase = true) ||
+            it.lineItemName.contains(lineItemText.trim(), ignoreCase = true)
+    }
 
     val parsedDueDay = dueDayText.trim().toIntOrNull()
     val canSave = name.trim().isNotEmpty() && parsedDueDay != null && parsedDueDay in 1..31
@@ -658,6 +681,53 @@ private fun RecurringBillEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+
+                ExposedDropdownMenuBox(
+                    expanded = budgetItemExpanded && budgetItemMatches.isNotEmpty(),
+                    onExpandedChange = { budgetItemExpanded = it },
+                ) {
+                    OutlinedTextField(
+                        value = lineItemText,
+                        onValueChange = {
+                            lineItemText = it
+                            budgetItemExpanded = true
+                        },
+                        label = { Text("Budget item (optional)") },
+                        placeholder = { Text("Blank = line item named after the bill") },
+                        supportingText = {
+                            Text(
+                                "Pick a Group / Line Item or type a line-item name. In a month this bill " +
+                                    "is due, its amount is added on top of that item's planned amount."
+                            )
+                        },
+                        trailingIcon = {
+                            if (budgetItemOptions.isNotEmpty()) {
+                                ExposedDropdownMenuDefaults.TrailingIcon(
+                                    expanded = budgetItemExpanded && budgetItemMatches.isNotEmpty()
+                                )
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier
+                            .menuAnchor(MenuAnchorType.PrimaryEditable)
+                            .fillMaxWidth(),
+                    )
+                    ExposedDropdownMenu(
+                        expanded = budgetItemExpanded && budgetItemMatches.isNotEmpty(),
+                        onDismissRequest = { budgetItemExpanded = false },
+                    ) {
+                        budgetItemMatches.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(option.label) },
+                                onClick = {
+                                    lineItemText = option.lineItemName
+                                    groupText = option.groupName
+                                    budgetItemExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
 
                 Text(
                     text = "Cadence",
@@ -784,6 +854,7 @@ private fun RecurringBillEditorDialog(
                         cadence,
                         resolvedMonth,
                         resolvedLastPaid,
+                        lineItemText.trim().ifBlank { null },
                     )
                 },
                 enabled = canSave,

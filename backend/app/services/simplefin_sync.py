@@ -21,6 +21,11 @@ from app.services import simplefin_pending as pend
 
 logger = logging.getLogger("tallyzero.simplefin")
 
+# Automatic sync always looks back at least this many days so holds placed late in the
+# previous month can still be matched when they post in the new month.
+MIN_LOOKBACK_DAYS = 14
+BACKGROUND_FIRST_CHECK_SECONDS = 30
+
 UNCATEGORIZED = "Uncategorized"
 UNASSIGNED_INCOME = "Unassigned Income"
 TRANSFERS_GROUP = "Transfers"
@@ -29,6 +34,14 @@ TRANSFERS_IN_GROUP = "Transfers (In)"
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def sync_window_start(now: datetime) -> datetime:
+    """Start of the automatic-sync window: the first of the month or 14 days ago, whichever is earlier."""
+    today = now.date()
+    first = datetime(today.year, today.month, 1, tzinfo=timezone.utc)
+    lookback = datetime(today.year, today.month, today.day, tzinfo=timezone.utc) - timedelta(days=MIN_LOOKBACK_DAYS)
+    return min(first, lookback)
 
 
 async def get_connection(db: AsyncSession, user_id: uuid.UUID) -> SimplefinConnection | None:
@@ -149,11 +162,50 @@ async def transfer_line_for_budget(db: AsyncSession, budget: Budget, kind: str) 
     )
 
 
+def _with_status(result: dict, conn: SimplefinConnection | None) -> dict:
+    """Attach connection status so clients can show auto-sync state after any sync call."""
+    result.setdefault("skipped_reason", None)
+    result.setdefault("errors", [])
+    if conn is None:
+        result.update(
+            {
+                "connected": False,
+                "auto_sync_enabled": None,
+                "last_synced_at": None,
+                "last_sync_error": None,
+                "last_balance_date": None,
+            }
+        )
+        return result
+    result.update(
+        {
+            "connected": True,
+            "auto_sync_enabled": conn.auto_sync_enabled,
+            "last_synced_at": conn.last_synced_at,
+            "last_sync_error": conn.last_sync_error,
+            "last_balance_date": conn.last_balance_date,
+        }
+    )
+    return result
+
+
 async def run_auto_sync_for_user(
     db: AsyncSession,
     user_id: uuid.UUID,
     *,
     mode: str = "manual",
+) -> dict:
+    conn_holder: dict = {}
+    result = await _run_auto_sync_for_user(db, user_id, mode=mode, conn_holder=conn_holder)
+    return _with_status(result, conn_holder.get("conn"))
+
+
+async def _run_auto_sync_for_user(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    *,
+    mode: str = "manual",
+    conn_holder: dict,
 ) -> dict:
     """Run an automatic sync.
 
@@ -162,6 +214,7 @@ async def run_auto_sync_for_user(
     settings = get_settings()
     await bsvc.lock_account_writes(db, user_id)
     conn = await get_connection(db, user_id)
+    conn_holder["conn"] = conn
     if conn is None:
         return {"synced": False, "skipped_reason": "not_connected", "errors": []}
     if not conn.selected_account_id:
@@ -181,10 +234,7 @@ async def run_auto_sync_for_user(
                 return {"synced": False, "skipped_reason": "cooldown", "errors": [],
                         "last_synced_at": conn.last_synced_at, "balance_cents": conn.last_balance_cents}
 
-    today = now.date()
-    start = datetime(today.year, today.month, 1, tzinfo=timezone.utc)
-    if today.day <= 7:
-        start = min(start, datetime(today.year, today.month, today.day, tzinfo=timezone.utc) - timedelta(days=7))
+    start = sync_window_start(now)
 
     try:
         access_url = decrypt_totp_secret(conn.access_url_enc)
@@ -265,7 +315,7 @@ async def run_auto_sync_for_user(
                 present_hashes=incoming_hashes,
             )
             if match is not None:
-                await pend.upgrade_changed_id(db, match, import_hash=h, occurred_on=r["occurred_on"])
+                await pend.upgrade_changed_id(db, match, import_hash=h, occurred_on=r["occurred_on"], total_cents=r["total_cents"])
                 tracker.claimed_pending_ids.add(match.id)
                 updated_pending += 1
                 continue
@@ -332,7 +382,8 @@ async def run_auto_sync_for_user(
         imported += 1
 
     removed_pending = 0
-    if not errors:
+    provider_errors = list(errors)
+    if sf.selected_account_returned_cleanly(data, account_id, account["_raw"]):
         removed_pending = await pend.remove_vanished_pending(
             db, user_id, account_id=account_id, window_start=start.date(), tracker=tracker
         )
@@ -369,9 +420,11 @@ async def run_auto_sync_for_user(
 async def background_loop() -> None:
     settings = get_settings()
     interval = max(1, settings.simplefin_auto_sync_check_minutes) * 60
+    delay = min(BACKGROUND_FIRST_CHECK_SECONDS, interval)
     while True:
         try:
-            await asyncio.sleep(interval)
+            await asyncio.sleep(delay)
+            delay = interval
             await run_due_syncs()
         except asyncio.CancelledError:
             raise

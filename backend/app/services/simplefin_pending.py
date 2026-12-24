@@ -7,7 +7,11 @@ can follow the bank's Available balance. Pending rows are later reconciled in pl
    changes, e.g. a tip is added), update it in place and keep the user's line items.
 2. Changed SimpleFIN id: when a posted transaction has no stored row with its id, look for
    a stored pending row from the same account with the same kind and amount dated within
-   5 days, and upgrade that row in place (its import hash becomes the posted id's hash).
+   7 days, and upgrade that row in place (its import hash becomes the posted id's hash).
+   If no exact-amount candidate exists, a fuzzy fallback accepts a stored pending row whose
+   old id is no longer in the SimpleFIN payload, dated within 7 days, with a matching
+   merchant and an amount within max(20%, $25) of the posted amount (tips, adjusted holds).
+   The posted amount then replaces the held amount on that row.
 3. Dropped holds (full-window sync only): stored pending rows inside the sync window that
    SimpleFIN no longer returns and that were not upgraded are soft-deleted.
 
@@ -19,6 +23,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
+import re
 from datetime import date
 from typing import Any
 
@@ -28,7 +33,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import Transaction, TransactionSplit
 from app.services import transactions as tsvc
 
-MATCH_WINDOW_DAYS = 5
+MATCH_WINDOW_DAYS = 7
+FUZZY_AMOUNT_PERCENT = 20
+FUZZY_AMOUNT_MIN_TOLERANCE_CENTS = 2500
+
+# Generic words in bank descriptions that say nothing about which merchant a hold belongs to.
+_MERCHANT_STOPWORDS = frozenset(
+    {
+        "pos", "debit", "credit", "card", "purchase", "payment", "pmt", "pending", "auth",
+        "visa", "mastercard", "checkcard", "recurring", "online", "web", "ach", "the", "and",
+        "inc", "llc", "com", "www", "http", "https", "store", "tst", "sq", "ppd", "des",
+    }
+)
 
 
 @dataclass
@@ -169,6 +185,58 @@ async def reconcile_exact(
     return ReconcileOutcome(handled=True, updated=False, transaction=existing)
 
 
+def merchant_tokens(text: str | None) -> set[str]:
+    return {
+        t
+        for t in re.findall(r"[a-z0-9]+", (text or "").lower())
+        if len(t) >= 3 and not t.isdigit() and t not in _MERCHANT_STOPWORDS
+    }
+
+
+def merchants_match(a: str | None, b: str | None) -> bool:
+    """Same merchant when descriptions share a leading prefix or a significant word."""
+    if payee_prefix_matches(a, b):
+        return True
+    return bool(merchant_tokens(a) & merchant_tokens(b))
+
+
+def fuzzy_amount_tolerance_cents(pending_cents: int, posted_cents: int) -> int:
+    larger = max(abs(pending_cents), abs(posted_cents))
+    return max((larger * FUZZY_AMOUNT_PERCENT) // 100, FUZZY_AMOUNT_MIN_TOLERANCE_CENTS)
+
+
+async def _pending_candidates(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    *,
+    account_id: str,
+    kind: str,
+    occurred_on: date,
+    exclude_ids: set[uuid.UUID],
+    present_hashes: set[str] | None,
+) -> list[Transaction]:
+    rows = list(
+        (
+            await db.execute(
+                select(Transaction).where(
+                    Transaction.user_id == user_id,
+                    Transaction.deleted_at.is_(None),
+                    Transaction.is_pending.is_(True),
+                    Transaction.simplefin_account_id == account_id,
+                    Transaction.kind.in_(("income", "refund")) if kind == "income" else Transaction.kind == kind,
+                )
+            )
+        ).scalars()
+    )
+    return [
+        c
+        for c in rows
+        if c.id not in exclude_ids
+        and not (present_hashes and c.import_hash in present_hashes)
+        and abs((c.occurred_on - occurred_on).days) <= MATCH_WINDOW_DAYS
+    ]
+
+
 async def find_pending_match(
     db: AsyncSession,
     user_id: uuid.UUID,
@@ -181,39 +249,53 @@ async def find_pending_match(
     exclude_ids: set[uuid.UUID] | None = None,
     present_hashes: set[str] | None = None,
 ) -> Transaction | None:
-    """Step 2: find a stored pending row that a posted row with a new id probably replaces."""
-    candidates = list(
-        (
-            await db.execute(
-                select(Transaction).where(
-                    Transaction.user_id == user_id,
-                    Transaction.deleted_at.is_(None),
-                    Transaction.is_pending.is_(True),
-                    Transaction.simplefin_account_id == account_id,
-                    Transaction.kind.in_(("income", "refund")) if kind == "income" else Transaction.kind == kind,
-                    Transaction.total_cents == total_cents,
-                )
-            )
-        ).scalars()
-    )
+    """Step 2: find a stored pending row that a posted row with a new id probably replaces.
+
+    Exact amount wins. Otherwise a fuzzy fallback (merchant must match, amount within
+    tolerance) catches tips and adjusted holds. Candidates whose own SimpleFIN id is still
+    present in the payload are never taken, because that hold is still open.
+    """
     exclude_ids = exclude_ids or set()
-    matches = [
-        c
-        for c in candidates
-        if c.id not in exclude_ids
-        and not (present_hashes and c.import_hash in present_hashes)
-        and abs((c.occurred_on - occurred_on).days) <= MATCH_WINDOW_DAYS
-    ]
-    if not matches:
+    candidates = await _pending_candidates(
+        db,
+        user_id,
+        account_id=account_id,
+        kind=kind,
+        occurred_on=occurred_on,
+        exclude_ids=exclude_ids,
+        present_hashes=present_hashes,
+    )
+    if not candidates:
         return None
-    matches.sort(
-        key=lambda c: (
+
+    def closeness(c: Transaction) -> tuple:
+        return (
             0 if payee_prefix_matches(c.merchant, merchant) else 1,
             abs((c.occurred_on - occurred_on).days),
             c.created_at,
         )
+
+    exact = [c for c in candidates if c.total_cents == total_cents]
+    if exact:
+        exact.sort(key=closeness)
+        return exact[0]
+
+    fuzzy = [
+        c
+        for c in candidates
+        if merchants_match(c.merchant, merchant)
+        and abs(c.total_cents - total_cents) <= fuzzy_amount_tolerance_cents(c.total_cents, total_cents)
+    ]
+    if not fuzzy:
+        return None
+    fuzzy.sort(
+        key=lambda c: (
+            abs(c.total_cents - total_cents),
+            abs((c.occurred_on - occurred_on).days),
+            c.created_at,
+        )
     )
-    return matches[0]
+    return fuzzy[0]
 
 
 async def upgrade_changed_id(
@@ -222,12 +304,17 @@ async def upgrade_changed_id(
     *,
     import_hash: str,
     occurred_on: date,
+    total_cents: int | None = None,
 ) -> None:
-    pending_tx.import_hash = import_hash
-    pending_tx.is_pending = False
-    pending_tx.occurred_on = occurred_on
-    pending_tx.version += 1
-    await db.flush()
+    """Turn a stored pending row into its posted counterpart, keeping the user's line items."""
+    await apply_bank_update(
+        db,
+        pending_tx,
+        is_pending=False,
+        occurred_on=occurred_on,
+        total_cents=pending_tx.total_cents if total_cents is None else total_cents,
+        import_hash=import_hash,
+    )
 
 
 async def remove_vanished_pending(

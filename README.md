@@ -175,6 +175,7 @@ All settings come from environment variables (`.env`, read by Compose). The main
 | SIMPLEFIN_AUTO_SYNC_ENABLED | Master switch for the background SimpleFIN sync loop (default true) |
 | SIMPLEFIN_SESSION_SYNC_COOLDOWN_MINUTES | Minimum minutes between automatic syncs triggered by opening the app (default 60) |
 | SIMPLEFIN_AUTO_SYNC_CHECK_MINUTES | How often the background loop looks for connections due for a sync (default 15) |
+| APP_TIMEZONE (or TZ) | IANA timezone for SimpleFIN transaction dates, e.g. America/New_York (default: container local timezone, else UTC) |
 
 Retrieve a password-reset token from the logs when SMTP is not configured:
 
@@ -566,9 +567,16 @@ Two more build-only transitive packages use permissive-style licenses outside th
 1. In SimpleFIN Bridge, create a Setup Token and paste it on **Import → SimpleFIN Bank Sync**. The server
    exchanges it once for an Access URL, which is encrypted with the same Fernet keys as TOTP secrets
    (TOTP_ENCRYPTION_KEY) before it is stored. The Access URL is never returned by the API or written to logs.
-2. Pick the checking account. Use **Fetch Transactions** to review a month before importing, or turn on
-   **Automatic sync**.
-3. Automatic sync imports the current month (plus the previous 7 days during the first week of a month).
+2. Pick the checking account. Use **Fetch Transactions** to review a month before importing.
+   **Automatic sync** is on by default once an account is selected (turn it off under Auto-Sync Settings
+   if you prefer manual imports). Upgrading runs migration 0010, which turns it on for existing
+   connections that already have an account selected. Previewing (**Fetch Transactions**) and listing
+   accounts never change the last-sync time or the stored bank balances.
+3. Automatic sync imports from the first of the current month or 14 days ago, whichever is earlier, so
+   holds from the end of the previous month still clear when they post. The server checks for due
+   syncs 30 seconds after startup and every 15 minutes after that. The web app and the Android app
+   (on open and in its 15-minute background sync) ask for a session sync, which runs at most once per
+   cooldown period (60 minutes by default).
    Each transaction goes to the budget for its own month. Months that have no budget are skipped and
    reported rather than created. Expenses go to the default expense line you name, or to an
    "Uncategorized" line inside a dedicated **Uncategorized** expense group (created automatically so

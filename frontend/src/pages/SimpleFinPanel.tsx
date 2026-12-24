@@ -17,6 +17,7 @@ import type {
   SimplefinStatus,
 } from "../lib/types";
 import { useToast } from "../context/ToastContext";
+import { describeAutoSync } from "../lib/bankStatus";
 
 const FREQUENCIES = [
   { hours: 4, label: "Every 4 hours" },
@@ -474,6 +475,16 @@ export function SimpleFinPanel() {
             Sync Now
           </button>
         </div>
+        <p
+          className={
+            "rounded-lg px-3 py-2 text-sm " +
+            (status.auto_sync_enabled && status.selected_account_id
+              ? "bg-[#F0FDFA] text-[#0F766E]"
+              : "bg-[#FFFBEB] text-[#B45309]")
+          }
+        >
+          {describeAutoSync(status)}
+        </p>
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={autoEnabled} onChange={(e) => setAutoEnabled(e.target.checked)} />
           Automatic sync (in the background and when the app is opened)
@@ -525,7 +536,7 @@ export function SimpleFinPanel() {
         </p>
         <div className="flex flex-wrap items-center gap-4 text-sm">
           <span>
-            Last synced: <strong>{when(status.last_synced_at)}</strong>
+            Last bank sync: <strong>{when(status.last_synced_at)}</strong>
           </span>
           <span>
             Last import: <strong>{status.last_imported_count}</strong> transaction(s)

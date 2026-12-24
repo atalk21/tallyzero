@@ -71,6 +71,7 @@ class AppContainer(context: Context) {
         recurringApi = recurringApi,
         okHttpClient = apiClients.okHttpClient,
         json = apiClients.json,
+        simpleFinApi = simpleFinApi,
     )
 
     val budgetRepository = BudgetRepository(
