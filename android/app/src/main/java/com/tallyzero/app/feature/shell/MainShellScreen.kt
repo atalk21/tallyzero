@@ -2,8 +2,10 @@ package com.tallyzero.app.feature.shell
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
@@ -20,11 +22,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.tallyzero.app.core.network.UserDto
@@ -49,6 +58,43 @@ enum class MainTab(val label: String, val icon: ImageVector) {
     RECURRING("Recurring", Icons.Outlined.EventRepeat),
     REPORTS("Reports", Icons.Outlined.BarChart),
     SETTINGS("Settings", Icons.Outlined.Settings),
+}
+
+/**
+ * Picks one uniform label style for all bottom-nav tabs: the largest step of
+ * [NavLabelScaleSteps] whose rendering of the longest tab label fits inside one tab slot.
+ * Wide screens (e.g. ~412dp) keep the full 12sp; narrower screens step down only as far
+ * as needed. The choice is cached until the bar width, density, font scale or base style changes.
+ */
+@Composable
+private fun rememberNavLabelStyle(barWidthPx: Int): TextStyle {
+    val baseStyle = MaterialTheme.typography.labelMedium
+    val density = LocalDensity.current
+    val fontScale = density.fontScale
+    val textMeasurer = rememberTextMeasurer()
+    val longestLabel = remember { MainTab.entries.maxBy { it.label.length }.label }
+    val tabCount = MainTab.entries.size
+
+    return remember(barWidthPx, density, fontScale, baseStyle, textMeasurer) {
+        val candidates = NavLabelScaleSteps.map { step ->
+            baseStyle.copy(
+                fontSize = step.fontSizeSp.sp,
+                lineHeight = (step.fontSizeSp + 4f).sp,
+                letterSpacing = step.letterSpacingSp.sp,
+            )
+        }
+        val breathingRoomPx = with(density) { NAV_LABEL_BREATHING_ROOM_DP.dp.toPx() }
+        val availablePx = availableTabWidthPx(barWidthPx.toFloat(), tabCount, breathingRoomPx)
+        val widths = candidates.map { style ->
+            textMeasurer.measure(
+                text = AnnotatedString(longestLabel),
+                style = style,
+                maxLines = 1,
+                softWrap = false,
+            ).size.width.toFloat()
+        }
+        candidates[selectLargestFittingIndex(widths, availablePx)]
+    }
 }
 
 @Composable
@@ -80,36 +126,44 @@ fun MainShellScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface,
-            ) {
-                MainTab.entries.forEach { tab ->
-                    NavigationBarItem(
-                        selected = selectedTab == tab,
-                        onClick = {
-                            openBudgetId = null
-                            openLineItemId = null
-                            selectedTab = tab
-                        },
-                        icon = { Icon(tab.icon, contentDescription = tab.label) },
-                        label = {
-                            Text(
-                                tab.label,
-                                modifier = Modifier.wrapContentWidth(
-                                    align = Alignment.CenterHorizontally,
-                                    unbounded = true,
-                                ),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Visible,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    lineHeight = 12.sp,
-                                    letterSpacing = (-0.2).sp,
-                                ),
-                            )
-                        },
-                    )
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val density = LocalDensity.current
+                val configuration = LocalConfiguration.current
+                // Exact container width (handles split-screen / foldables); fall back to the
+                // configuration width if the parent ever leaves the width unbounded.
+                val barWidthPx = if (constraints.hasBoundedWidth) {
+                    constraints.maxWidth
+                } else {
+                    with(density) { configuration.screenWidthDp.dp.roundToPx() }
+                }
+                val navLabelStyle = rememberNavLabelStyle(barWidthPx)
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                ) {
+                    MainTab.entries.forEach { tab ->
+                        NavigationBarItem(
+                            selected = selectedTab == tab,
+                            onClick = {
+                                openBudgetId = null
+                                openLineItemId = null
+                                selectedTab = tab
+                            },
+                            icon = { Icon(tab.icon, contentDescription = tab.label) },
+                            label = {
+                                Text(
+                                    tab.label,
+                                    modifier = Modifier.wrapContentWidth(
+                                        align = Alignment.CenterHorizontally,
+                                        unbounded = true,
+                                    ),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Visible,
+                                    style = navLabelStyle,
+                                )
+                            },
+                        )
+                    }
                 }
             }
         },
