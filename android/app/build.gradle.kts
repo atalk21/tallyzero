@@ -31,8 +31,8 @@ android {
         applicationId = "com.tallyzero.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 108
-        versionName = "1.2.5"
+        versionCode = 109
+        versionName = "1.2.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

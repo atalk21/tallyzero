@@ -12,6 +12,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import com.tallyzero.app.core.sync.ForegroundRefresh
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -84,7 +92,6 @@ private fun TallyZeroRoot(container: AppContainer) {
             is AuthSessionState.SignedIn -> {
                 LaunchedEffect(session.user.id) {
                     container.scheduleBackgroundSync()
-                    container.syncEngine.syncNow()
                 }
                 val budgetViewModel: BudgetViewModel = viewModel(
                     factory = BudgetViewModel.Factory(
@@ -123,6 +130,22 @@ private fun TallyZeroRoot(container: AppContainer) {
                         syncEngine = container.syncEngine,
                     )
                 )
+                val foregroundScope = rememberCoroutineScope()
+                var lastForegroundRefreshMs by remember { mutableStateOf<Long?>(null) }
+                LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                    val now = System.currentTimeMillis()
+                    val doSync = ForegroundRefresh.shouldRefresh(lastForegroundRefreshMs, now)
+                    if (doSync) {
+                        lastForegroundRefreshMs = now
+                    }
+                    foregroundScope.launch {
+                        if (doSync) {
+                            container.syncEngine.syncNow()
+                        }
+                        settingsViewModel.loadSimpleFinStatus()
+                        budgetViewModel.refreshSimpleFinAvailable()
+                    }
+                }
                 MainShellScreen(
                     budgetViewModel = budgetViewModel,
                     transactionsViewModel = transactionsViewModel,

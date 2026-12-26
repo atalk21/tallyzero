@@ -75,6 +75,15 @@ class SettingsViewModel(
 
     init {
         refreshServerDetails()
+        viewModelScope.launch {
+            var seen = syncEngine.syncCompletions.value
+            syncEngine.syncCompletions.collect { completed ->
+                if (completed != seen) {
+                    seen = completed
+                    loadSimpleFinStatus()
+                }
+            }
+        }
     }
 
     fun refreshServerDetails() {

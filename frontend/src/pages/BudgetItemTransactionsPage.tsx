@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Check, Edit3, Pencil, PiggyBank, Plus, ReceiptText, Sparkles, Split, Trash2, Undo2, X } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { formatCents, formatMonthLabel } from "../lib/money";
+import { plannedAlreadyMatchesActual, plannedCentsForActual } from "../lib/matchActual";
 import type { GroupOut, LineItemOut, TransactionOut } from "../lib/types";
 import { saveActiveMonth } from "../lib/activeMonth";
 import { useToast } from "../context/ToastContext";
@@ -132,7 +133,7 @@ export function BudgetItemTransactionsPage() {
     setPlanError(null);
   };
 
-  const savePlan = async (li: LineItemOut, centsOverride?: number) => {
+  const savePlan = async (li: LineItemOut, centsOverride?: number, autoRemainder?: boolean) => {
     if (savingPlan) return;
     const parsed = centsOverride ?? planCents;
     if (parsed < 0) {
@@ -145,7 +146,11 @@ export function BudgetItemTransactionsPage() {
     }
     setSavingPlan(true);
     try {
-      await api.updateLineItem(li.id, { version: li.version, planned_cents: parsed });
+      await api.updateLineItem(li.id, {
+        version: li.version,
+        planned_cents: parsed,
+        ...(autoRemainder === undefined ? {} : { auto_remainder: autoRemainder }),
+      });
       setEditingPlan(false);
       setPlanError(null);
       pushToast("success", "Updated planned amount");
@@ -356,6 +361,29 @@ export function BudgetItemTransactionsPage() {
               {!item.archived_at && (
                 <Pencil className="h-3.5 w-3.5 shrink-0 text-[#64748B] group-hover:text-[#0F766E]" />
               )}
+            </button>
+          )}
+          {!item.archived_at && (
+            <button
+              type="button"
+              disabled={
+                savingPlan ||
+                plannedAlreadyMatchesActual(item.planned_cents, item.actual_cents)
+              }
+              onClick={() => {
+                const target = plannedCentsForActual(item.actual_cents);
+                void savePlan(item, target, item.auto_remainder ? false : undefined);
+              }}
+              className="mt-1.5 inline-flex items-center gap-1 rounded-md border border-[#0F766E] bg-white px-2 py-1 text-xs font-medium text-[#0F766E] hover:bg-[#F0FDFA] disabled:cursor-default disabled:border-[#E7E5E4] disabled:text-[#64748B]"
+              title={
+                plannedAlreadyMatchesActual(item.planned_cents, item.actual_cents)
+                  ? "Planned already matches actual"
+                  : "Set the planned amount to this item's actual amount"
+              }
+            >
+              {plannedAlreadyMatchesActual(item.planned_cents, item.actual_cents)
+                ? "Planned matches actual"
+                : `Set planned to actual (${formatCents(plannedCentsForActual(item.actual_cents), currency)})`}
             </button>
           )}
           {!isIncome && !item.archived_at && (

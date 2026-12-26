@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -219,6 +220,33 @@ fun BudgetItemTransactionsScreen(
                                     )
                                 }
                             }
+                            if (!item.isArchived) {
+                                val matched = MatchActual.alreadyMatches(item.entity.plannedCents, item.actualCents)
+                                val target = MatchActual.plannedCentsForActual(item.actualCents)
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.updateLineItem(
+                                            item = item.entity,
+                                            name = item.entity.name,
+                                            plannedCents = target,
+                                            autoRemainder = if (item.entity.autoRemainder) false else item.entity.autoRemainder,
+                                        )
+                                    },
+                                    enabled = !matched && !state.isBusy,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                                ) {
+                                    Text(
+                                        if (matched) {
+                                            "Planned matches actual"
+                                        } else {
+                                            "Set planned to actual (${MoneyFormat.formatCents(target)})"
+                                        }
+                                    )
+                                }
+                            }
+
                             if (item.groupKind != "income" && !item.isArchived) {
                                 Row(
                                     modifier = Modifier

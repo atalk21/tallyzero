@@ -17,6 +17,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -90,6 +91,10 @@ class SyncEngine(
     }
 
     val conflictsFlow: Flow<List<PendingMutationEntity>> = db.syncDao().observeConflicts()
+
+    private val _syncCompletions = MutableStateFlow(0L)
+    /** Increments whenever a sync attempt finishes, so screens can reload server status. */
+    val syncCompletions = _syncCompletions.asStateFlow()
 
     suspend fun enqueueMutation(
         entityType: String,
@@ -168,6 +173,7 @@ class SyncEngine(
             SyncResult.Error(msg)
         } finally {
             _isSyncing.value = false
+            _syncCompletions.value = _syncCompletions.value + 1
         }
     }
 

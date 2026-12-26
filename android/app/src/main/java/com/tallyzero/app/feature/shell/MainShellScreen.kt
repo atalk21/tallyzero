@@ -19,6 +19,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -115,6 +116,9 @@ fun MainShellScreen(
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.BUDGET) }
     var openBudgetId by rememberSaveable { mutableStateOf<String?>(null) }
     var openLineItemId by rememberSaveable { mutableStateOf<String?>(null) }
+    // Lives above the item-detail swap so leaving BudgetScreen does not drop the scroll position.
+    val budgetListState = rememberLazyListState()
+    val budgetListMonthKey = rememberSaveable { mutableStateOf<String?>(null) }
 
     val hasOpenLineItem = openBudgetId != null && openLineItemId != null
 
@@ -194,6 +198,8 @@ fun MainShellScreen(
                             openBudgetId = budgetId
                             openLineItemId = lineItemId
                         },
+                        listState = budgetListState,
+                        listMonthKey = budgetListMonthKey,
                     )
                     MainTab.TRANSACTIONS -> TransactionsScreen(
                         viewModel = transactionsViewModel,
