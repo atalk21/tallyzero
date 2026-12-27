@@ -105,7 +105,7 @@ android/                  Offline-first Kotlin/Jetpack Compose app (see android/
   fastlane/, fdroid/      Store/F-Droid metadata templates
   signing.properties.example  Template for release signing (copy to signing.properties, never commit it)
 scripts/                  init-env.sh, backup.sh, restore.sh
-docker-compose.yml        Default stack: db + api + web on a Docker bridge network
+docker-compose.yml        Default stack: db + api + web on isolated app and internal backend networks
 docker-compose.host.yml   Alternative stack for hosts where Docker bridge networking is unavailable
 .env.example              Configuration template (copy to .env and fill in secrets)
 docs/screenshots/         Synthetic demo screenshots for the web and Android apps
@@ -327,13 +327,14 @@ editing `docker-compose.yml`:
 ```yaml
 services:
   web:
-    networks: [default, proxy]
+    networks: [app, proxy]
     labels:
       - traefik.enable=true
       - traefik.http.routers.tallyzero.rule=Host(`budget.example.com`)
       - traefik.http.routers.tallyzero.entrypoints=websecure
       - traefik.http.routers.tallyzero.tls.certresolver=letsencrypt
       - traefik.http.services.tallyzero.loadbalancer.server.port=80
+      - traefik.docker.network=proxy
 
 networks:
   proxy:

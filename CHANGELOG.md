@@ -12,6 +12,7 @@ All notable changes to TallyZero are documented in this file.
 - Switch Uvicorn in `backend/Dockerfile` and `docker-compose.host.yml` to `--no-proxy-headers` so `TRUSTED_PROXY_IPS` in `ratelimit.py` is the sole proxy-trust check.
 - Add `ALLOW_REGISTRATION` environment toggle (defaults to `true`; returns `403` on `/api/v1/auth/register` when `false` while sign-in continues working).
 - Exclude `android/` from the Phase 1 server archive (`tallyzero-phase1.tar.gz`).
+- Isolate default `docker-compose.yml` networks into `app` (`web` ↔ `api` plus outbound egress for SimpleFIN/SMTP) and internal `backend` (`api` ↔ `db`, unreachable from `web`).
 
 ## [1.2.6] - 2026-12-26
 ### Android (`versionCode 109`)

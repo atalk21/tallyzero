@@ -17,7 +17,7 @@ services:
       retries: 10
       start_period: 10s
     networks:
-      - tallyzero
+      - backend
 
   api:
     build:
@@ -64,7 +64,8 @@ services:
       retries: 6
       start_period: 20s
     networks:
-      - tallyzero
+      - app
+      - backend
 
   web:
     build:
@@ -82,12 +83,13 @@ services:
       retries: 6
       start_period: 5s
     networks:
-      - tallyzero
+      - app
 
 volumes:
   tallyzero_pgdata:
     name: tallyzero_pgdata
 
 networks:
-  tallyzero:
-    name: tallyzero
+  app: {}
+  backend:
+    internal: true
