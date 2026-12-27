@@ -26,6 +26,7 @@ and each person can enroll their own two-factor authenticator.
 
 ## Contents
 
+- [Screenshots](#screenshots)
 - [Features](#features)
 - [Repository layout](#repository-layout)
 - [Quick start (Docker Compose)](#quick-start-docker-compose)
@@ -46,6 +47,53 @@ and each person can enroll their own two-factor authenticator.
 - [Organizing the Budget page](#organizing-the-budget-page)
 - [License](#license)
 
+## Screenshots
+
+All screenshots below are rendered from synthetic demo household data. TallyZero supports system-aware dark and light themes across both the web and Android apps.
+
+### Web App
+
+**Monthly Budget (Dark & Light Mode)** — live *Left to Budget* indicator, Checking Balance reconciliation, category groups, and Planned / Actual / Remaining views:
+
+![Web Budget — Dark Mode](docs/screenshots/web-budget-dark.png)
+
+<details>
+<summary>Light mode & additional web screens (Transactions, Recurring Bills, Reports)</summary>
+
+**Monthly Budget (Light Mode)**
+
+![Web Budget — Light Mode](docs/screenshots/web-budget-light.png)
+
+**Transactions Ledger** — pending holds, splits, refunds, transfers, search, and auto-categorization rules:
+
+![Web Transactions Ledger — Dark Mode](docs/screenshots/web-transactions-dark.png)
+
+**Recurring Bills** — monthly, 6-month, and annual cadences with automatic budget line-item designation:
+
+![Web Recurring Bills — Dark Mode](docs/screenshots/web-recurring-dark.png)
+
+**Reports & Trends** — spending by category, month-over-month cash flow, and PII-scrubbed CSV / AI context exports:
+
+![Web Reports — Category Spending](docs/screenshots/web-reports-dark.png)
+
+![Web Reports — Month-over-Month Trend & Exports](docs/screenshots/web-reports-trend-dark.png)
+
+</details>
+
+### Android App
+
+Offline-first Kotlin + Jetpack Compose client with encrypted token storage, Room sync, and dark/light themes:
+
+<p align="center">
+  <img src="docs/screenshots/android-budget-dark.png" alt="Android Budget — Dark Mode" width="230" />
+  <img src="docs/screenshots/android-transactions-dark.png" alt="Android Transactions — Dark Mode" width="230" />
+  <img src="docs/screenshots/android-recurring-dark.png" alt="Android Recurring Bills — Dark Mode" width="230" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/android-reports-dark.png" alt="Android Reports — Dark Mode" width="230" />
+  <img src="docs/screenshots/android-budget-light.png" alt="Android Budget — Light Mode" width="230" />
+</p>
+
 ## Repository layout
 
 ```
@@ -60,6 +108,8 @@ scripts/                  init-env.sh, backup.sh, restore.sh
 docker-compose.yml        Default stack: db + api + web on a Docker bridge network
 docker-compose.host.yml   Alternative stack for hosts where Docker bridge networking is unavailable
 .env.example              Configuration template (copy to .env and fill in secrets)
+docs/screenshots/         Synthetic demo screenshots for the web and Android apps
+CHANGELOG.md              Version history across web, server, and Android releases
 SPEC.md                   Clean-room product spec, data model and sync design
 LICENSE                   MIT License
 ```
