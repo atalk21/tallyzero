@@ -1,0 +1,65 @@
+# Changelog
+
+All notable changes to TallyZero are documented in this file.
+
+## [1.2.7] - 2026-12-26
+### Android (`versionCode 110`)
+- Treat HTTP `401` and `429` sync responses as retryable (`PENDING`) so transient auth or rate-limit errors retry automatically on the next sync.
+- Surface `FAILED` offline mutations in a new `FailedMutationsBanner` across Budget, Transactions, Recurring, and Settings with **Retry** and **Discard** actions (Discard verifies server reachability first so offline edits are never lost).
+- Show failed mutation counts alongside pending edits and conflicts in Settings.
+
+### Server & Packaging
+- Switch Uvicorn in `backend/Dockerfile` and `docker-compose.host.yml` to `--no-proxy-headers` so `TRUSTED_PROXY_IPS` in `ratelimit.py` is the sole proxy-trust check.
+- Add `ALLOW_REGISTRATION` environment toggle (defaults to `true`; returns `403` on `/api/v1/auth/register` when `false` while sign-in continues working).
+- Exclude `android/` from the Phase 1 server archive (`tallyzero-phase1.tar.gz`).
+
+## [1.2.6] - 2026-12-26
+### Android (`versionCode 109`)
+- Preserve Budget screen scroll position when returning from a budget item screen (switching months still resets to the top).
+- Refresh SimpleFIN bank sync status and trigger throttled sync on foreground resume (`ON_RESUME`) and when opening Settings.
+
+### Android & Web
+- Add a **Set planned to actual** quick-adjustment button on budget item screens (clamped at `$0.00`, disables when already matched, and disables auto-fill-margin if active on that item).
+
+## [1.2.5] - 2026-12-23
+### Android (`versionCode 108`)
+- Dynamically scale bottom navigation tab labels (`12sp` down to `9sp`) using actual bar width and system font scale so wider screens keep full `12sp` readability while narrower screens fit `"Transactions"` cleanly without clipping.
+
+## [1.2.4] - 2026-12-23
+### Android (`versionCode 107`)
+- Shorten Transactions search placeholder to single-line `"Search transactions..."` so the search bar stays compact on narrow screens.
+- Tighten bottom navigation label typography so `"Transactions"` stops clipping on narrow screens.
+
+## [1.2.3] - 2026-12-23
+### Android (`versionCode 106`)
+- Zero the nested `Scaffold` window insets on Reports to eliminate the double bottom/top inset band on 3-button and gesture navigation devices.
+- Shorten the Transactions scope toggle from `"Selected Month"` to `"This Month"` and hide the redundant checkmark icon so it fits cleanly beside the month picker.
+
+## [1.2.2] - 2026-12-23
+### Server, Web & Android (`versionCode 105`, DB migration `0011`, Room `v2 → v3`)
+- Add **Budget Line Item designation** for recurring expenses: starting or copying a month automatically adds due recurring bills on top of their designated line item's planned amount, and copying out of a due month removes the spike.
+- Add `APP_TIMEZONE` handling for SimpleFIN pending timestamps so evening holds are dated in local time, plus a Match Bank Available lag heads-up.
+
+## [1.2.1] - 2026-12-23
+### Server, Web & Android (`versionCode 104`, DB migration `0010`)
+- Enable SimpleFIN automatic background bank sync by default and trigger session bank sync on Android app open and periodic `SyncWorker` runs.
+- Improve pending-to-posted transaction matching (7-day exact and fuzzy matching, 14-day lookback, vanished-hold cleanup even when unrelated institutions report warnings).
+- Tighten AI-context export personal-name scrubbing.
+
+## [1.2.0] - 2026-12-21
+### Server, Web & Android (`versionCode 103`)
+- Add native **Refund** (`kind = "refund"`) support with a 3-way Expense / Income / Refund selector (subtracts from line-item actuals and spending reports, adds back to Checking Balance).
+- Add recurring bill auto-population, multi-month CSV import, and AI-context export ACH/PII scrubbing.
+
+## [1.1.1] - 2026-12-21
+### Android (`versionCode 102`)
+- Fix Add/Edit Recurring Bill dialog to expose the full cadence editor (`Monthly`, `Every 6 Months`, `Annual`) and due-month selection.
+
+## [1.1.0] - 2026-12-21
+### Server, Web & Android (`versionCode 101`, Room `v1 → v2`)
+- Ten UX upgrades: focus-clear/revert Planned input, auto-fill Margin toggle, merchant auto-categorization rules, clickable transaction edit inside budget item view, ATM-style decimal entry, annual and 6-month recurring bills, highlighted uncategorized transactions, searchable line-item dropdown, retired/archived line items preserving past splits, and auto-remainder on the last split.
+
+## [1.0.0] - 2026-12-21
+### Initial Release (`versionCode 100`)
+- Phase 1 self-hostable Dockerized web app (PostgreSQL, FastAPI REST API `/api/v1` with OpenAPI docs, React web UI, Argon2id auth, JWT refresh rotation, multi-device TOTP 2FA, integer-cent accounting, SimpleFIN checking sync, Checking Balance reconciliation, CSV/AI exports, recurring bills, sinking funds, reports, backup/restore scripts).
+- Phase 2 native Android app (Kotlin + Jetpack Compose, MVVM, Room offline cache with sync and conflict resolution, encrypted token storage, self-hosted server URL, dark mode).
