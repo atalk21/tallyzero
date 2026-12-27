@@ -38,6 +38,7 @@ data class TransactionsUiState(
     ),
     val filteredRows: List<TransactionLedgerRow> = emptyList(),
     val conflicts: List<PendingMutationEntity> = emptyList(),
+    val failedMutations: List<PendingMutationEntity> = emptyList(),
     val isRefreshing: Boolean = false,
     val isWorking: Boolean = false,
     val message: String? = null,
@@ -81,13 +82,18 @@ class TransactionsViewModel(
         repository.observeFeed(scope, month)
     }
 
+    private val syncIssuesFlow = combine(
+        syncEngine.conflictsFlow,
+        syncEngine.failedMutationsFlow,
+    ) { conflicts, failed -> conflicts to failed }
+
     val uiState: StateFlow<TransactionsUiState> = combine(
         activeMonthStore.activeMonthFlow,
         feedFlow,
         repository.observeMerchantRules(),
-        syncEngine.conflictsFlow,
+        syncIssuesFlow,
         local,
-    ) { month, feed, rules, conflicts, localState ->
+    ) { month, feed, rules, (conflicts, failedMutations), localState ->
         val uncatCount = when (feed) {
             is TransactionsFeedState.NoBudgetForMonth -> 0
             is TransactionsFeedState.Loaded -> feed.rows.count { it.isUncategorized }
@@ -115,6 +121,7 @@ class TransactionsViewModel(
             feedState = feed,
             filteredRows = filtered,
             conflicts = conflicts,
+            failedMutations = failedMutations,
             isRefreshing = localState.isRefreshing,
             isWorking = localState.isWorking,
             message = localState.message,
@@ -332,6 +339,18 @@ class TransactionsViewModel(
     fun deleteTransaction(existing: TransactionWithSplits) {
         runAction("Transaction deleted") {
             repository.deleteTransaction(existing)
+        }
+    }
+
+    fun retryFailedMutation(mutationId: String) {
+        viewModelScope.launch {
+            syncEngine.retryFailedMutation(mutationId)
+        }
+    }
+
+    fun discardFailedMutation(mutationId: String) {
+        viewModelScope.launch {
+            syncEngine.discardFailedMutation(mutationId)
         }
     }
 

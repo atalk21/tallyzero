@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     # Public base URL of the web app, used to build password-reset links in emails.
     public_base_url: str = "http://localhost:8080"
 
+    # Set ALLOW_REGISTRATION=false to refuse new sign-ups (POST /api/v1/auth/register -> 403).
+    allow_registration: bool = True
+
     # Comma-separated IPs/CIDRs whose X-Forwarded-For / X-Real-IP headers are trusted.
     trusted_proxy_ips: str = DEFAULT_TRUSTED_PROXY_IPS
 

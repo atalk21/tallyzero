@@ -41,6 +41,7 @@ data class SyncStatus(
     val lastSyncedAtEpochMs: Long? = null,
     val pendingCount: Int = 0,
     val conflictCount: Int = 0,
+    val failedCount: Int = 0,
     val lastError: String? = null,
 )
 
@@ -79,18 +80,23 @@ class SyncEngine(
         db.syncDao().observeSyncState(),
         db.syncDao().observePendingCount(),
         db.syncDao().observeConflictCount(),
-    ) { syncing, state, pending, conflicts ->
+        db.syncDao().observeFailedCount(),
+    ) { syncing, state, pending, conflicts, failed ->
         SyncStatus(
             isSyncing = syncing,
             lastSeq = state?.lastSeq ?: 0L,
             lastSyncedAtEpochMs = state?.lastSyncedAtEpochMs,
             pendingCount = pending,
             conflictCount = conflicts,
+            failedCount = failed,
             lastError = state?.lastError,
         )
     }
 
     val conflictsFlow: Flow<List<PendingMutationEntity>> = db.syncDao().observeConflicts()
+
+    /** Offline changes the server rejected outright (not conflicts). Surfaced in the UI for Retry/Discard. */
+    val failedMutationsFlow: Flow<List<PendingMutationEntity>> = db.syncDao().observeFailedMutations()
 
     private val _syncCompletions = MutableStateFlow(0L)
     /** Increments whenever a sync attempt finishes, so screens can reload server status. */
@@ -149,11 +155,16 @@ class SyncEngine(
 
             val updatedState = db.syncDao().getSyncState() ?: SyncStateEntity()
             val conflicts = db.syncDao().getConflictCount()
+            val failed = db.syncDao().getFailedCount()
             val now = clockEpochMs()
+            val issues = buildList {
+                if (conflicts > 0) add("$conflicts sync conflict(s) need review")
+                if (failed > 0) add("$failed offline change(s) were rejected by the server")
+            }
             db.syncDao().upsertSyncState(
                 updatedState.copy(
                     lastSyncedAtEpochMs = now,
-                    lastError = if (conflicts > 0) "$conflicts sync conflict(s) need review" else null,
+                    lastError = issues.takeIf { it.isNotEmpty() }?.joinToString(" · "),
                 )
             )
 
@@ -238,6 +249,195 @@ class SyncEngine(
         return syncNow()
     }
 
+    /**
+     * Retries a FAILED offline change: puts it back in the outbox (clearing the recorded error)
+     * and syncs immediately.
+     */
+    suspend fun retryFailedMutation(mutationId: String): SyncResult {
+        val mutation = db.syncDao().getMutationById(mutationId)
+            ?: return SyncResult.Error("Failed change not found")
+        if (mutation.status != MutationStatus.FAILED) {
+            return SyncResult.Error("This change is not marked as failed")
+        }
+        db.syncDao().resetFailedMutationToPending(mutationId)
+        return syncNow()
+    }
+
+    /**
+     * Discards a FAILED offline change: removes it from the outbox and rebuilds the local cache
+     * from the authoritative server state, so the rejected local edit disappears. Other queued
+     * offline changes (pending, conflicted or failed) keep their local effects.
+     */
+    suspend fun discardFailedMutation(mutationId: String): SyncResult {
+        val mutation = db.syncDao().getMutationById(mutationId)
+            ?: return SyncResult.Error("Failed change not found")
+        if (mutation.status != MutationStatus.FAILED) {
+            return SyncResult.Error("This change is not marked as failed")
+        }
+
+        // Fetch the server snapshot BEFORE touching local data, so an offline device keeps its cache.
+        val snapshot = try {
+            fetchServerSnapshot()
+        } catch (io: IOException) {
+            return SyncResult.Offline("Offline — connect to discard this change", db.syncDao().getPendingCount())
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            return SyncResult.Error(ApiErrorParser.fromThrowable(t, "Could not reload server data"))
+        }
+
+        val others = db.syncDao().getAllMutations().filter { it.id != mutationId }
+        val preserved = snapshotLocalRowsFor(others)
+
+        db.withTransaction {
+            db.syncDao().deleteMutation(mutationId)
+            val syncDao = db.syncDao()
+            syncDao.deleteAllSplits()
+            syncDao.deleteAllTransactions()
+            syncDao.deleteAllLineItems()
+            syncDao.deleteAllGroups()
+            syncDao.deleteAllBudgets()
+            syncDao.deleteAllBills()
+        }
+        writeServerSnapshot(snapshot)
+        restoreLocalRows(preserved)
+
+        // Push anything else still queued and pull newer changes. Keep lastSeq: the snapshot above is
+        // current, and re-hydrating from seq 0 could overwrite other offline edits restored above.
+        return syncNow()
+    }
+
+    private class ServerSnapshot(
+        val details: List<com.tallyzero.app.core.network.BudgetDetailDto>,
+        val transactions: List<com.tallyzero.app.core.network.TransactionDto>,
+        val bills: List<com.tallyzero.app.core.network.RecurringBillDto>,
+    )
+
+    private suspend fun fetchServerSnapshot(): ServerSnapshot {
+        val summaries = budgetApi.listBudgets()
+        val details = summaries.map { summary -> budgetApi.getBudgetMonth(summary.year, summary.month) }
+        val allTransactions = mutableListOf<com.tallyzero.app.core.network.TransactionDto>()
+        var offset = 0
+        val pageSize = 200
+        while (true) {
+            val page = transactionApi.listTransactions(limit = pageSize, offset = offset)
+            allTransactions += page.items
+            offset += page.items.size
+            if (page.items.isEmpty() || offset >= page.total) break
+        }
+        val bills = recurringApi.listRecurringBills()
+        return ServerSnapshot(details, allTransactions, bills)
+    }
+
+    private suspend fun writeServerSnapshot(snapshot: ServerSnapshot) {
+        db.withTransaction {
+            val budgetDao = db.budgetDao()
+            val txDao = db.transactionDao()
+            for (detail in snapshot.details) {
+                budgetDao.upsertBudget(SyncMappers.budgetFromDetail(detail))
+                budgetDao.upsertGroups(detail.groups.map { SyncMappers.groupFromDto(it) })
+                budgetDao.upsertLineItems(
+                    detail.groups.flatMap { g -> g.lineItems.map { SyncMappers.lineItemFromDto(it) } }
+                )
+            }
+            for (txDto in snapshot.transactions) {
+                val (txEntity, splits) = SyncMappers.transactionFromDto(txDto)
+                txDao.upsertTransactionWithSplits(txEntity, splits)
+            }
+            db.recurringBillDao().upsertBills(snapshot.bills.map { SyncMappers.recurringFromDto(it) })
+        }
+    }
+
+    private class LocalRows(
+        val budgets: List<com.tallyzero.app.core.db.BudgetEntity> = emptyList(),
+        val parentBudgets: List<com.tallyzero.app.core.db.BudgetEntity> = emptyList(),
+        val parentGroups: List<com.tallyzero.app.core.db.CategoryGroupEntity> = emptyList(),
+        val groups: List<com.tallyzero.app.core.db.CategoryGroupEntity> = emptyList(),
+        val lineItems: List<com.tallyzero.app.core.db.LineItemEntity> = emptyList(),
+        val transactions: List<com.tallyzero.app.core.db.TransactionEntity> = emptyList(),
+        val splits: List<com.tallyzero.app.core.db.TransactionSplitEntity> = emptyList(),
+        val bills: List<com.tallyzero.app.core.db.RecurringBillEntity> = emptyList(),
+    )
+
+    /**
+     * Captures the local rows touched by still-queued mutations so a discard rebuild does not
+     * throw away other offline edits that have not reached the server yet.
+     */
+    private suspend fun snapshotLocalRowsFor(mutations: List<PendingMutationEntity>): LocalRows {
+        if (mutations.isEmpty()) return LocalRows()
+        val syncDao = db.syncDao()
+        val budgets = syncDao.getAllBudgetsRaw()
+        val groups = syncDao.getAllGroupsRaw()
+        val items = syncDao.getAllLineItemsRaw()
+        val txs = syncDao.getAllTransactionsRaw()
+        val splits = syncDao.getAllSplitsRaw()
+        val bills = syncDao.getAllBillsRaw()
+
+        val budgetIds = mutableSetOf<String>()
+        val groupIds = mutableSetOf<String>()
+        val itemIds = mutableSetOf<String>()
+        val txIds = mutableSetOf<String>()
+        val billIds = mutableSetOf<String>()
+        for (m in mutations) {
+            when (m.entityType) {
+                "budget", "budgets" -> budgetIds += m.entityId
+                "category_group", "category_groups" -> groupIds += m.entityId
+                "line_item", "line_items" -> itemIds += m.entityId
+                "transaction", "transactions" -> txIds += m.entityId
+                "recurring_bills", "recurring_bill" -> billIds += m.entityId
+            }
+        }
+        // A queued budget-level change (create, copy month, apply recurring) can touch that budget's
+        // groups and items, so keep those children. Parents are included only if the server snapshot
+        // does not already contain them, and only as the server/local parent row.
+        val budgetScoped = budgetIds.toSet()
+        for (g in groups) if (g.budgetId in budgetScoped) groupIds += g.id
+        for (i in items) if (i.budgetId in budgetScoped || i.groupId in groupIds) itemIds += i.id
+
+        val parentBudgetIds = mutableSetOf<String>()
+        val parentGroupIds = mutableSetOf<String>()
+        for (g in groups) if (g.id in groupIds) parentBudgetIds += g.budgetId
+        for (i in items) if (i.id in itemIds) {
+            parentGroupIds += i.groupId
+            parentBudgetIds += i.budgetId
+        }
+        for (t in txs) if (t.id in txIds) parentBudgetIds += t.budgetId
+        parentBudgetIds -= budgetIds
+        parentGroupIds -= groupIds
+
+        val keepTx = txs.filter { it.id in txIds }
+        val keepTxIds = keepTx.map { it.id }.toSet()
+        return LocalRows(
+            budgets = budgets.filter { it.id in budgetIds },
+            parentBudgets = budgets.filter { it.id in parentBudgetIds },
+            groups = groups.filter { it.id in groupIds },
+            parentGroups = groups.filter { it.id in parentGroupIds },
+            lineItems = items.filter { it.id in itemIds },
+            transactions = keepTx,
+            splits = splits.filter { it.transactionId in keepTxIds },
+            bills = bills.filter { it.id in billIds },
+        )
+    }
+
+    private suspend fun restoreLocalRows(rows: LocalRows) {
+        db.withTransaction {
+            val budgetDao = db.budgetDao()
+            if (rows.budgets.isNotEmpty()) budgetDao.upsertBudgets(rows.budgets)
+            // Parents only fill gaps left by the server snapshot; never overwrite server rows.
+            for (b in rows.parentBudgets) if (budgetDao.getBudgetById(b.id) == null) budgetDao.upsertBudget(b)
+            if (rows.groups.isNotEmpty()) budgetDao.upsertGroups(rows.groups)
+            for (g in rows.parentGroups) if (budgetDao.getGroupById(g.id) == null) budgetDao.upsertGroup(g)
+            if (rows.lineItems.isNotEmpty()) budgetDao.upsertLineItems(rows.lineItems)
+            for (tx in rows.transactions) {
+                db.transactionDao().upsertTransactionWithSplits(
+                    tx,
+                    rows.splits.filter { it.transactionId == tx.id },
+                )
+            }
+            if (rows.bills.isNotEmpty()) db.recurringBillDao().upsertBills(rows.bills)
+        }
+    }
+
     private data class PushOutcome(
         val pushedCount: Int = 0,
         val offlineError: String? = null,
@@ -300,6 +500,24 @@ class SyncEngine(
                             errorMessage = detail,
                             serverSnapshotJson = snapshot,
                         )
+                    }
+                    code == 401 || code == 429 -> {
+                        // Retryable: expired/invalid session (after refresh failed) or rate limited.
+                        // Keep the change queued and stop this batch so it is retried on the next sync.
+                        blockedEntities += entityKey
+                        val fallback = if (code == 401) {
+                            "Sign-in expired (HTTP 401). This change stays queued and will retry after you sign in again."
+                        } else {
+                            "Too many requests (HTTP 429). This change stays queued and will retry on the next sync."
+                        }
+                        val detail = extractProblemDetail(bodyText) ?: fallback
+                        db.syncDao().updateMutationStatus(
+                            id = mutation.id,
+                            status = MutationStatus.PENDING,
+                            errorMessage = detail,
+                            serverSnapshotJson = null,
+                        )
+                        return PushOutcome(pushedCount = pushed, offlineError = detail)
                     }
                     code in 400..499 -> {
                         blockedEntities += entityKey

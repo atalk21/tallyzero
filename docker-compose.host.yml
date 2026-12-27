@@ -27,7 +27,7 @@ services:
       network: host
     restart: unless-stopped
     network_mode: host
-    command: ["uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
+    command: ["uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000", "--no-proxy-headers"]
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-tallyzero}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@127.0.0.1:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-tallyzero}
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
@@ -49,6 +49,7 @@ services:
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
       SMTP_STARTTLS: ${SMTP_STARTTLS:-true}
       TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-127.0.0.1/32,::1/128,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16}
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-true}
       AUTH_RATE_LIMIT_ENABLED: ${AUTH_RATE_LIMIT_ENABLED:-true}
       AUTH_RATE_LIMIT_DEFAULT: ${AUTH_RATE_LIMIT_DEFAULT:-60/minute}
       AUTH_RATE_LIMIT_LOGIN: ${AUTH_RATE_LIMIT_LOGIN:-10/minute}

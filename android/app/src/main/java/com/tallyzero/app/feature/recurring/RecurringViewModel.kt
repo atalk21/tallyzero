@@ -33,6 +33,7 @@ data class RecurringUiState(
     val bills: List<RecurringBillEntity> = emptyList(),
     val sinkingFunds: List<SinkingFundRow> = emptyList(),
     val conflicts: List<PendingMutationEntity> = emptyList(),
+    val failedMutations: List<PendingMutationEntity> = emptyList(),
     val isRefreshing: Boolean = false,
     val isWorking: Boolean = false,
     val message: String? = null,
@@ -61,13 +62,18 @@ class RecurringViewModel(
         repository.observeSinkingFundsForMonth(month.year, month.month)
     }
 
+    private val syncIssuesFlow = combine(
+        syncEngine.conflictsFlow,
+        syncEngine.failedMutationsFlow,
+    ) { conflicts, failed -> conflicts to failed }
+
     val uiState: StateFlow<RecurringUiState> = combine(
         activeMonthStore.activeMonthFlow,
         repository.observeRecurringBills(),
         sinkingFundsFlow,
-        syncEngine.conflictsFlow,
+        syncIssuesFlow,
         combine(local, repository.observeBudgetItemOptions()) { l, o -> l to o },
-    ) { month, bills, fundsState, conflicts, (localState, options) ->
+    ) { month, bills, fundsState, (conflicts, failedMutations), (localState, options) ->
         RecurringUiState(
             activeMonth = month,
             activeBudget = fundsState.budget,
@@ -75,6 +81,7 @@ class RecurringViewModel(
             bills = bills,
             sinkingFunds = fundsState.funds,
             conflicts = conflicts,
+            failedMutations = failedMutations,
             isRefreshing = localState.isRefreshing,
             isWorking = localState.isWorking,
             message = localState.message,
@@ -189,6 +196,18 @@ class RecurringViewModel(
                     local.update { it.copy(isWorking = false, error = res.message) }
                 }
             }
+        }
+    }
+
+    fun retryFailedMutation(mutationId: String) {
+        viewModelScope.launch {
+            syncEngine.retryFailedMutation(mutationId)
+        }
+    }
+
+    fun discardFailedMutation(mutationId: String) {
+        viewModelScope.launch {
+            syncEngine.discardFailedMutation(mutationId)
         }
     }
 

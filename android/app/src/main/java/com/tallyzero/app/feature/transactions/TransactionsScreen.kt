@@ -68,6 +68,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.ui.graphics.Color
 import com.tallyzero.app.core.ui.SearchableLineItemPickerDialog
 import com.tallyzero.app.feature.budget.BudgetConflictBanner
+import com.tallyzero.app.feature.budget.FailedMutationsBanner
 import kotlinx.coroutines.launch
 
 private data class EditorSession(
@@ -296,6 +297,15 @@ fun TransactionsScreen(
                                     )
                                 }
                             }
+                            if (state.failedMutations.isNotEmpty()) {
+                                item {
+                                    FailedMutationsBanner(
+                                        failed = state.failedMutations,
+                                        onRetry = viewModel::retryFailedMutation,
+                                        onDiscard = viewModel::discardFailedMutation,
+                                    )
+                                }
+                            }
                             item {
                                 Card(
                                     colors = CardDefaults.cardColors(
@@ -353,6 +363,15 @@ fun TransactionsScreen(
                                         conflicts = state.conflicts,
                                         onKeepServer = viewModel::keepServerConflict,
                                         onRetryMine = viewModel::retryMineConflict,
+                                    )
+                                }
+                            }
+                            if (state.failedMutations.isNotEmpty()) {
+                                item {
+                                    FailedMutationsBanner(
+                                        failed = state.failedMutations,
+                                        onRetry = viewModel::retryFailedMutation,
+                                        onDiscard = viewModel::discardFailedMutation,
                                     )
                                 }
                             }

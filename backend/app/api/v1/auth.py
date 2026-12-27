@@ -218,6 +218,8 @@ async def _count_unused_recovery_codes(db: AsyncSession, user_id: uuid.UUID) -> 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 @limiter.limit(limit_register)
 async def register(request: Request, body: RegisterRequest, db: AsyncSession = Depends(get_db)) -> TokenResponse:
+    if not get_settings().allow_registration:
+        raise ProblemException(403, "Registration is disabled on this server.")
     _check_password_strength(body.password)
     existing = await db.scalar(select(User.id).where(User.email == body.email))
     if existing is not None:

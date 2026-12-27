@@ -74,6 +74,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import com.tallyzero.app.core.model.MoneyFormat
 import com.tallyzero.app.core.ui.MoneyTextField
 import com.tallyzero.app.feature.budget.BudgetConflictBanner
+import com.tallyzero.app.feature.budget.FailedMutationsBanner
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -194,6 +195,15 @@ fun RecurringScreen(
                                 conflicts = state.conflicts,
                                 onKeepServer = viewModel::keepServerConflict,
                                 onRetryMine = viewModel::retryMineConflict,
+                            )
+                        }
+                    }
+                    if (state.failedMutations.isNotEmpty()) {
+                        item {
+                            FailedMutationsBanner(
+                                failed = state.failedMutations,
+                                onRetry = viewModel::retryFailedMutation,
+                                onDiscard = viewModel::discardFailedMutation,
                             )
                         }
                     }

@@ -30,6 +30,7 @@ data class SettingsUiState(
     val isLoadingSecurity: Boolean = false,
     val syncStatus: SyncStatus = SyncStatus(),
     val conflicts: List<PendingMutationEntity> = emptyList(),
+    val failedMutations: List<PendingMutationEntity> = emptyList(),
 )
 
 private data class SettingsLocalState(
@@ -55,7 +56,8 @@ class SettingsViewModel(
         localState,
         syncEngine.statusFlow,
         db.syncDao().observeConflicts(),
-    ) { local, syncStatus, conflicts ->
+        syncEngine.failedMutationsFlow,
+    ) { local, syncStatus, conflicts, failedMutations ->
         SettingsUiState(
             simpleFinStatus = local.simpleFinStatus,
             isLoadingSimpleFin = local.isLoadingSimpleFin,
@@ -66,6 +68,7 @@ class SettingsViewModel(
             isLoadingSecurity = local.isLoadingSecurity,
             syncStatus = syncStatus,
             conflicts = conflicts,
+            failedMutations = failedMutations,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -169,6 +172,18 @@ class SettingsViewModel(
         viewModelScope.launch {
             syncEngine.syncNow()
             refreshServerDetails()
+        }
+    }
+
+    fun retryFailedMutation(mutationId: String) {
+        viewModelScope.launch {
+            syncEngine.retryFailedMutation(mutationId)
+        }
+    }
+
+    fun discardFailedMutation(mutationId: String) {
+        viewModelScope.launch {
+            syncEngine.discardFailedMutation(mutationId)
         }
     }
 

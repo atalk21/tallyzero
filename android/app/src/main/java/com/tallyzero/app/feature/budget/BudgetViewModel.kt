@@ -30,6 +30,7 @@ data class BudgetUiState(
     val allBudgets: List<BudgetEntity> = emptyList(),
     val syncStatus: SyncStatus = SyncStatus(),
     val conflicts: List<PendingMutationEntity> = emptyList(),
+    val failedMutations: List<PendingMutationEntity> = emptyList(),
     val simpleFinAvailableCents: Long? = null,
     val organizeMode: Boolean = false,
     val isBusy: Boolean = false,
@@ -69,13 +70,18 @@ class BudgetViewModel(
         LocalUiFlags(organize, busy, msg, err, sfAvail)
     }
 
+    private val syncIssuesFlow = combine(
+        syncEngine.conflictsFlow,
+        syncEngine.failedMutationsFlow,
+    ) { conflicts, failed -> conflicts to failed }
+
     val uiState: StateFlow<BudgetUiState> = combine(
         prefsBundleFlow,
         currentBudgetFlow,
         repository.observeAllBudgets(),
         syncEngine.statusFlow,
-        syncEngine.conflictsFlow,
-    ) { prefs, budget, allBudgets, syncStatus, conflicts ->
+        syncIssuesFlow,
+    ) { prefs, budget, allBudgets, syncStatus, (conflicts, failedMutations) ->
         BudgetUiState(
             activeMonth = prefs.first,
             metricMode = prefs.second,
@@ -84,6 +90,7 @@ class BudgetViewModel(
             allBudgets = allBudgets,
             syncStatus = syncStatus,
             conflicts = conflicts,
+            failedMutations = failedMutations,
         )
     }.combine(localUiBundleFlow) { base, flags ->
         base.copy(
@@ -328,6 +335,18 @@ class BudgetViewModel(
         viewModelScope.launch {
             syncEngine.resolveConflictKeepServer(mutationId)
             _message.value = "Kept server version"
+        }
+    }
+
+    fun retryFailedMutation(mutationId: String) {
+        viewModelScope.launch {
+            syncEngine.retryFailedMutation(mutationId)
+        }
+    }
+
+    fun discardFailedMutation(mutationId: String) {
+        viewModelScope.launch {
+            syncEngine.discardFailedMutation(mutationId)
         }
     }
 

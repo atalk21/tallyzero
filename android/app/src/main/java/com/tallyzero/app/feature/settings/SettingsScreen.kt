@@ -51,6 +51,7 @@ import com.tallyzero.app.core.theme.ThemeMode
 import com.tallyzero.app.feature.auth.AuthUiState
 import com.tallyzero.app.feature.auth.HealthStatusUi
 import com.tallyzero.app.feature.budget.BudgetConflictBanner
+import com.tallyzero.app.feature.budget.FailedMutationsBanner
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -265,9 +266,9 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    text = "Pending offline edits: ${syncStatus.pendingCount} · Conflicts: ${syncStatus.conflictCount}",
+                    text = "Pending offline edits: ${syncStatus.pendingCount} · Conflicts: ${syncStatus.conflictCount} · Failed: ${syncStatus.failedCount}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (syncStatus.conflictCount > 0) {
+                    color = if (syncStatus.conflictCount > 0 || syncStatus.failedCount > 0) {
                         MaterialTheme.colorScheme.error
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -286,6 +287,14 @@ fun SettingsScreen(
                         conflicts = state.conflicts,
                         onKeepServer = viewModel::resolveConflictKeepServer,
                         onRetryMine = viewModel::resolveConflictRetryMine,
+                    )
+                }
+
+                if (state.failedMutations.isNotEmpty()) {
+                    FailedMutationsBanner(
+                        failed = state.failedMutations,
+                        onRetry = viewModel::retryFailedMutation,
+                        onDiscard = viewModel::discardFailedMutation,
                     )
                 }
 

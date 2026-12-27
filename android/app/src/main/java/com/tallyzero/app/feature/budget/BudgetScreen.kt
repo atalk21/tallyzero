@@ -213,8 +213,11 @@ fun BudgetScreen(
                         activeMonth = state.activeMonth,
                         allBudgets = state.allBudgets,
                         conflicts = state.conflicts,
+                        failedMutations = state.failedMutations,
                         onKeepServer = viewModel::resolveConflictKeepServer,
                         onRetryMine = viewModel::resolveConflictRetryLocal,
+                        onRetryFailed = viewModel::retryFailedMutation,
+                        onDiscardFailed = viewModel::discardFailedMutation,
                         onCreateBlank = { viewModel.createBlankBudget(seedDefaultGroups = true) },
                         onCopyPrevious = { prev ->
                             viewModel.copyFromMonth(prev.year, prev.month, overwrite = false)
@@ -239,6 +242,15 @@ fun BudgetScreen(
                                     conflicts = state.conflicts,
                                     onKeepServer = viewModel::resolveConflictKeepServer,
                                     onRetryMine = viewModel::resolveConflictRetryLocal,
+                                )
+                            }
+                        }
+                        if (state.failedMutations.isNotEmpty()) {
+                            item(key = "failed-mutations") {
+                                FailedMutationsBanner(
+                                    failed = state.failedMutations,
+                                    onRetry = viewModel::retryFailedMutation,
+                                    onDiscard = viewModel::discardFailedMutation,
                                 )
                             }
                         }
@@ -1021,8 +1033,11 @@ private fun EmptyMonthState(
     activeMonth: YearMonthKey,
     allBudgets: List<BudgetEntity>,
     conflicts: List<com.tallyzero.app.core.db.PendingMutationEntity>,
+    failedMutations: List<com.tallyzero.app.core.db.PendingMutationEntity>,
     onKeepServer: (String) -> Unit,
     onRetryMine: (String) -> Unit,
+    onRetryFailed: (String) -> Unit,
+    onDiscardFailed: (String) -> Unit,
     onCreateBlank: () -> Unit,
     onCopyPrevious: (BudgetEntity) -> Unit,
     onCopyOther: () -> Unit,
@@ -1042,6 +1057,15 @@ private fun EmptyMonthState(
                     conflicts = conflicts,
                     onKeepServer = onKeepServer,
                     onRetryMine = onRetryMine,
+                )
+            }
+        }
+        if (failedMutations.isNotEmpty()) {
+            item {
+                FailedMutationsBanner(
+                    failed = failedMutations,
+                    onRetry = onRetryFailed,
+                    onDiscard = onDiscardFailed,
                 )
             }
         }

@@ -167,6 +167,7 @@ All settings come from environment variables (`.env`, read by Compose). The main
 | `PUBLIC_BASE_URL` | Public URL of the web app, used in password-reset links |
 | `CORS_ORIGINS` | Comma-separated allowed browser origins, only if the web app is served from another origin |
 | `TRUSTED_PROXY_IPS` | Proxies whose `X-Forwarded-For` / `X-Real-IP` headers are trusted for rate limiting |
+| `ALLOW_REGISTRATION` | `true` (default) allows new sign-ups; set `false` once your household account exists to refuse registration with `403` |
 | `ACCESS_TOKEN_MINUTES`, `REFRESH_TOKEN_DAYS` | Token lifetimes (defaults 15 and 30) |
 | `AUTH_RATE_LIMIT_*` | Per-IP limits for auth endpoints |
 | `SMTP_*` | Optional email delivery for password resets; without SMTP the token is written to the API log |
@@ -200,6 +201,8 @@ recommended setup.
   and single-use recovery codes. TOTP secrets are encrypted at rest with `TOTP_ENCRYPTION_KEY`.
 - **Rate limiting:** authentication endpoints (registration, login, 2FA, refresh, password reset) are rate
   limited per client IP. Forwarding headers are trusted only from proxies listed in `TRUSTED_PROXY_IPS`.
+  Uvicorn runs with `--no-proxy-headers`, so it never rewrites the peer address from forwarding headers;
+  the API's own `TRUSTED_PROXY_IPS` check is the only place those headers are trusted.
 - **Per-account isolation:** every query is scoped to the signed-in account, and automated tests verify
   that one account cannot read or change another account's data. Database access uses parameterized
   queries through the ORM.
@@ -217,11 +220,11 @@ recommended setup.
 2. **Configure `TRUSTED_PROXY_IPS`** so it lists exactly the proxies in front of the API. Otherwise every
    client can appear as the proxy's IP and share one rate-limit bucket, or a misconfigured trust list can
    weaken IP-based limiting.
-3. **Lock down registration.** Registration is open to anyone who can reach the app, and there is no
-   built-in switch to turn it off. Create your household accounts first, then block
-   `POST /api/v1/auth/register` (and the web registration page) at the reverse proxy, add proxy-level
-   authentication, or keep the instance reachable only over your VPN. Each new account is isolated, but
-   open registration still lets strangers use your server.
+3. **Lock down registration.** Registration is open by default so a fresh install can create its first
+   account. Once your household account exists, set `ALLOW_REGISTRATION=false` in `.env` and restart the
+   API; `POST /api/v1/auth/register` then returns `403 Registration is disabled on this server.` and
+   existing accounts can still sign in. You can also block the registration page at the reverse proxy,
+   add proxy-level authentication, or keep the instance reachable only over your VPN.
 4. **Enable 2FA** on every account and use strong, unique passwords.
 5. **Keep `SEED_DEMO_DATA=false`** on any reachable instance.
 6. **Keep backups encrypted** and stored somewhere other than the server; dumps contain financial data.
