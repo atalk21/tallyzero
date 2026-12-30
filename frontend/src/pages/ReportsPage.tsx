@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Bar,
@@ -21,6 +21,10 @@ import {
   MONTH_NAMES,
   shiftMonth,
 } from "../lib/money";
+import {
+  buildSpendingView,
+  type SpendingReportMode,
+} from "../lib/spendingReportView";
 
 /** Recharts draws with inline SVG colors, so chart palettes are chosen per theme. */
 const CHART_COLORS = {
@@ -57,6 +61,7 @@ export function ReportsPage() {
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth() + 1);
   const [trendMonths, setTrendMonths] = useState<3 | 6 | 12>(6);
+  const [spendingMode, setSpendingMode] = useState<SpendingReportMode>("actual");
   const { resolvedTheme } = useTheme();
   const chart = CHART_COLORS[resolvedTheme];
 
@@ -73,13 +78,23 @@ export function ReportsPage() {
   const spending = spendingQuery.data;
   const currency = spending?.currency_code ?? "USD";
 
-  const spendingChartData = (spending?.groups ?? []).map((g) => ({
-    name: g.name,
-    Planned: g.planned_cents / 100,
-    Actual: g.actual_cents / 100,
-    plannedCents: g.planned_cents,
-    actualCents: g.actual_cents,
-  }));
+  const spendingView = buildSpendingView(spending?.groups ?? [], spendingMode);
+  const plannedMode = spendingMode === "planned";
+
+  // Actual mode keeps the existing grouped Planned-vs-Actual chart, in server order.
+  const spendingChartData = plannedMode
+    ? spendingView.groups.map((g) => ({
+        name: g.name,
+        Planned: g.planned_cents / 100,
+        plannedCents: g.planned_cents,
+      }))
+    : (spending?.groups ?? []).map((g) => ({
+        name: g.name,
+        Planned: g.planned_cents / 100,
+        Actual: g.actual_cents / 100,
+        plannedCents: g.planned_cents,
+        actualCents: g.actual_cents,
+      }));
 
   const trendChartData = (trendQuery.data?.months ?? []).map((m) => ({
     label: `${MONTH_NAMES[m.month - 1]?.slice(0, 3)} ${String(m.year).slice(-2)}`,
@@ -178,11 +193,49 @@ export function ReportsPage() {
 
       {/* Spending by Category Chart */}
       <section className="rounded-2xl border border-[#E7E5E4] bg-white p-6 shadow-sm">
-        <h2 className="font-serif text-lg font-semibold text-[#1E293B]">
-          Spending by Category Group — {formatMonthLabel(year, month)}
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-serif text-lg font-semibold text-[#1E293B]">
+              Spending by Category Group — {formatMonthLabel(year, month)}
+            </h2>
+            {plannedMode && spending && spendingView.groups.length > 0 && (
+              <p className="figures mt-0.5 text-xs text-[#64748B]">
+                Planned total {formatCents(spendingView.total_cents, currency)}
+              </p>
+            )}
+          </div>
+          <div
+            role="radiogroup"
+            aria-label="Show planned or actual spending by category"
+            className="inline-flex rounded-full border border-[#E7E5E4] bg-[#FAF9F6] p-0.5"
+          >
+            {(["actual", "planned"] as const).map((m) => {
+              const active = spendingMode === m;
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => setSpendingMode(m)}
+                  className={`rounded-full px-3 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E] sm:px-4 ${
+                    active
+                      ? "bg-white text-[#1E293B] shadow-sm ring-1 ring-[#E7E5E4]"
+                      : "text-[#64748B] hover:text-[#1E293B]"
+                  }`}
+                >
+                  {m === "actual" ? "Actual" : "Planned"}
+                </button>
+              );
+            })}
+          </div>
+        </div>
         {spendingChartData.length === 0 ? (
-          <p className="mt-4 text-sm text-[#64748B]">No spending data recorded for this month.</p>
+          <p className="mt-4 text-sm text-[#64748B]">
+            {plannedMode && spending
+              ? "Nothing is planned for this month."
+              : "No spending data recorded for this month."}
+          </p>
         ) : (
           <div className="mt-4 h-72 w-full">
             <ResponsiveContainer width="100%" height="100%">
@@ -218,15 +271,73 @@ export function ReportsPage() {
                   }
                 />
                 <Legend wrapperStyle={{ color: chart.axisStrong }} />
-                <Bar dataKey="Planned" fill={chart.planned} radius={[0, 4, 4, 0]} />
-                <Bar dataKey="Actual" fill={chart.income} radius={[0, 4, 4, 0]} />
+                <Bar dataKey="Planned" fill={plannedMode ? chart.income : chart.planned} radius={[0, 4, 4, 0]} />
+                {!plannedMode && (
+                  <Bar dataKey="Actual" fill={chart.income} radius={[0, 4, 4, 0]} />
+                )}
               </BarChart>
             </ResponsiveContainer>
           </div>
         )}
 
         {/* Detailed Breakdown Table */}
-        {spending && spending.groups.length > 0 && (
+        {plannedMode
+          ? spending &&
+            spending.groups.length > 0 &&
+            spendingView.groups.length > 0 && (
+              <div className="mt-6 overflow-x-auto rounded-xl border border-[#E7E5E4]">
+                <table className="w-full border-collapse text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-[#E7E5E4] bg-[#FAF9F6] text-xs font-semibold uppercase tracking-wide text-[#64748B]">
+                      <th className="px-4 py-2.5">Category / Line Item</th>
+                      <th className="px-4 py-2.5 text-right">Planned</th>
+                      <th className="px-4 py-2.5 text-right">Share</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E7E5E4]">
+                    {spendingView.groups.map((g) => (
+                      <Fragment key={g.group_id}>
+                        <tr className="bg-[#FAF9F6]/70 font-semibold text-[#1E293B]">
+                          <td className="px-4 py-2.5">
+                            {g.name}{" "}
+                            <span className="ml-1 text-xs font-normal capitalize text-[#64748B]">
+                              ({g.kind})
+                            </span>
+                          </td>
+                          <td className="figures px-4 py-2.5 text-right">
+                            {formatCents(g.planned_cents, currency)}
+                          </td>
+                          <td className="figures px-4 py-2.5 text-right">
+                            {formatBpsPercent(g.share_bps)}
+                          </td>
+                        </tr>
+                        {g.line_items.map((li) => (
+                          <tr key={li.line_item_id} className="text-xs text-[#64748B]">
+                            <td className="py-2 pl-8 pr-4 text-[#1E293B]">{li.name}</td>
+                            <td className="figures px-4 py-2 text-right">
+                              {formatCents(li.planned_cents, currency)}
+                            </td>
+                            <td className="figures px-4 py-2 text-right">
+                              {formatBpsPercent(li.share_bps)}
+                            </td>
+                          </tr>
+                        ))}
+                      </Fragment>
+                    ))}
+                    <tr className="bg-[#FAF9F6] font-semibold text-[#1E293B]">
+                      <td className="px-4 py-2.5">Total planned</td>
+                      <td className="figures px-4 py-2.5 text-right">
+                        {formatCents(spendingView.total_cents, currency)}
+                      </td>
+                      <td className="figures px-4 py-2.5 text-right">
+                        {formatBpsPercent(spendingView.groups.reduce((sum, g) => sum + g.share_bps, 0))}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            )
+          : spending && spending.groups.length > 0 && (
           <div className="mt-6 overflow-x-auto rounded-xl border border-[#E7E5E4]">
             <table className="w-full border-collapse text-left text-sm">
               <thead>

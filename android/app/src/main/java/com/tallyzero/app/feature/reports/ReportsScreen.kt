@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -169,6 +170,8 @@ fun ReportsScreen(
                 SpendingByCategoryCard(
                     hasBudget = state.hasBudgetForMonth,
                     summary = state.spendingSummary,
+                    mode = state.spendingMode,
+                    onModeChange = viewModel::setSpendingMode,
                 )
 
                 // Month-over-Month trend card
@@ -260,6 +263,8 @@ private fun SummaryMetric(
 private fun SpendingByCategoryCard(
     hasBudget: Boolean,
     summary: SpendingByCategorySummary,
+    mode: SpendingReportMode,
+    onModeChange: (SpendingReportMode) -> Unit,
 ) {
     val barPalette = listOf(
         MaterialTheme.colorScheme.primary,
@@ -271,6 +276,8 @@ private fun SpendingByCategoryCard(
         Color(0xFFDB2777),
         Color(0xFF475569),
     )
+    val plannedMode = mode == SpendingReportMode.PLANNED
+    val view = ReportsCalculations.viewForMode(summary, mode)
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -286,44 +293,73 @@ private fun SpendingByCategoryCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "Spending by Category",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                if (summary.totalSpentCents != 0L) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Spending by Category",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (plannedMode && view.totalCents != 0L) {
+                        Text(
+                            text = "Planned " + MoneyFormat.formatCents(view.totalCents),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (!plannedMode && summary.totalSpentCents != 0L) {
                     Text(
                         text = MoneyFormat.formatCents(summary.totalSpentCents),
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
                     )
                 }
+                Spacer(Modifier.width(8.dp))
+                SpendingModeToggle(selected = mode, onSelect = onModeChange)
             }
 
-            // Categories net-negative after refunds are still shown (with -$ amounts and 0% share).
-            val nonZeroCategories = summary.categories.filter { it.actualCents != 0L }
+            // Actual: categories net-negative after refunds are still shown (with -$ amounts and 0% share).
+            // Planned: categories with nothing planned (including Uncategorized) are hidden.
+            val visibleCategories = if (plannedMode) {
+                view.categories
+            } else {
+                view.categories.filter { it.actualCents != 0L }
+            }
             if (!hasBudget) {
                 Text(
                     text = "No budget exists for this month yet.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            } else if (nonZeroCategories.isEmpty()) {
+            } else if (visibleCategories.isEmpty()) {
                 Text(
-                    text = "No spending transactions recorded for this month (transfers excluded).",
+                    text = if (plannedMode) {
+                        "Nothing is planned for this month."
+                    } else {
+                        "No spending transactions recorded for this month (transfers excluded)."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                val maxCategoryCents = nonZeroCategories.maxOf { it.actualCents }.coerceAtLeast(1L)
-                nonZeroCategories.forEachIndexed { idx, row ->
+                val maxCategoryCents = visibleCategories
+                    .maxOf { ReportsCalculations.categoryAmount(it, mode) }
+                    .coerceAtLeast(1L)
+                visibleCategories.forEachIndexed { idx, row ->
+                    val amount = ReportsCalculations.categoryAmount(row, mode)
                     CategoryBarRow(
                         row = row,
+                        mode = mode,
                         barColor = barPalette[idx % barPalette.size],
-                        fraction = if (row.actualCents <= 0L) {
+                        fraction = if (amount <= 0L) {
                             0f
                         } else {
-                            (row.actualCents.toFloat() / maxCategoryCents.toFloat()).coerceIn(0.03f, 1f)
+                            (amount.toFloat() / maxCategoryCents.toFloat()).coerceIn(0.03f, 1f)
                         },
                     )
                 }
@@ -332,20 +368,60 @@ private fun SpendingByCategoryCard(
     }
 }
 
+/** Compact Actual | Planned pill toggle sized to sit in the card header on narrow phones. */
+@Composable
+private fun SpendingModeToggle(
+    selected: SpendingReportMode,
+    onSelect: (SpendingReportMode) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .border(BorderStroke(1.dp, MaterialTheme.colorScheme.outline), RoundedCornerShape(50))
+            .padding(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SpendingReportMode.entries.forEach { mode ->
+            val active = mode == selected
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
+                    .clickable { onSelect(mode) }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = mode.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun CategoryBarRow(
     row: CategorySpendingRow,
+    mode: SpendingReportMode,
     barColor: Color,
     fraction: Float,
 ) {
     var expanded by rememberSaveable(row.groupId) { mutableStateOf(false) }
-    val nonZeroItems = row.items.filter { it.actualCents != 0L }
+    val plannedMode = mode == SpendingReportMode.PLANNED
+    val visibleItems = if (plannedMode) row.items else row.items.filter { it.actualCents != 0L }
+    val rowAmount = ReportsCalculations.categoryAmount(row, mode)
+    val rowShare = ReportsCalculations.categoryShare(row, mode)
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
-            .clickable(enabled = nonZeroItems.isNotEmpty()) { expanded = !expanded }
+            .clickable(enabled = visibleItems.isNotEmpty()) { expanded = !expanded }
             .padding(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -372,7 +448,7 @@ private fun CategoryBarRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (nonZeroItems.isNotEmpty()) {
+                if (visibleItems.isNotEmpty()) {
                     Icon(
                         imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                         contentDescription = if (expanded) "Collapse" else "Expand",
@@ -383,10 +459,10 @@ private fun CategoryBarRow(
             }
             Spacer(Modifier.width(8.dp))
             Text(
-                text = "${MoneyFormat.formatCents(row.actualCents)} · ${ReportsCalculations.formatSharePercent(row.shareBps)}",
+                text = "${MoneyFormat.formatCents(rowAmount)} · ${ReportsCalculations.formatSharePercent(rowShare)}",
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.SemiBold,
-                color = if (row.actualCents < 0L) refundTealColor() else MaterialTheme.colorScheme.onSurface,
+                color = if (!plannedMode && row.actualCents < 0L) refundTealColor() else MaterialTheme.colorScheme.onSurface,
             )
         }
 
@@ -408,14 +484,16 @@ private fun CategoryBarRow(
             }
         }
 
-        if (expanded && nonZeroItems.isNotEmpty()) {
+        if (expanded && visibleItems.isNotEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 18.dp, top = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                nonZeroItems.forEach { item ->
+                visibleItems.forEach { item ->
+                    val itemAmount = ReportsCalculations.lineItemAmount(item, mode)
+                    val itemShare = ReportsCalculations.lineItemShare(item, mode)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -429,9 +507,9 @@ private fun CategoryBarRow(
                             modifier = Modifier.weight(1f),
                         )
                         Text(
-                            text = "${MoneyFormat.formatCents(item.actualCents)} (${ReportsCalculations.formatSharePercent(item.shareBps)})",
+                            text = "${MoneyFormat.formatCents(itemAmount)} (${ReportsCalculations.formatSharePercent(itemShare)})",
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (item.actualCents < 0L) refundTealColor() else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (!plannedMode && item.actualCents < 0L) refundTealColor() else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }

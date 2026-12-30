@@ -395,6 +395,37 @@ async def test_spending_report_shares(client, clean_tables):
     problem(await client.get(f"{API}/reports/spending", token=tok, params={"year": 2026, "month": 9}), 404)
 
 
+async def test_spending_report_includes_planned_per_group_and_line(client, clean_tables):
+    tok = await account(client)
+    b, L = await setup_month(client, tok)
+    await create_tx(client, tok, b["id"], "expense", [(L["food"]["id"], 3_333)])
+
+    rep = (await client.get(f"{API}/reports/spending", token=tok, params={"year": 2026, "month": 5})).json()
+    planned_by_group = {g["name"]: g["planned_cents"] for g in rep["groups"]}
+    assert planned_by_group == {
+        "Housing": 150_000,
+        "Living": 80_000,
+        "Sinking Funds": 15_000,
+        "Savings": 255_000,
+    }
+    planned_by_line = {li["name"]: li["planned_cents"] for g in rep["groups"] for li in g["line_items"]}
+    assert planned_by_line == {
+        "Rent": 150_000,
+        "Groceries": 60_000,
+        "Household": 20_000,
+        "Car repairs": 15_000,
+        "Emergency": 255_000,
+    }
+    for g in rep["groups"]:
+        assert isinstance(g["planned_cents"], int) and isinstance(g["actual_cents"], int)
+        assert "share_bps" in g
+        for li in g["line_items"]:
+            assert isinstance(li["planned_cents"], int)
+            assert {"actual_cents", "remaining_cents", "share_bps"} <= set(li)
+    assert rep["total_spent_planned_cents"] == 500_000
+    assert sum(planned_by_group.values()) == rep["total_spent_planned_cents"]
+
+
 async def test_spending_report_zero_spending(client, clean_tables):
     tok = await account(client)
     await setup_month(client, tok)

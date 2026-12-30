@@ -8,6 +8,7 @@ import com.tallyzero.app.core.db.TransactionEntity
 import com.tallyzero.app.core.db.TransactionSplitEntity
 import com.tallyzero.app.core.db.TransactionWithSplits
 import com.tallyzero.app.feature.reports.ReportsCalculations
+import com.tallyzero.app.feature.reports.SpendingReportMode
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -129,5 +130,85 @@ class ReportsCalculationsTest {
         assertEquals(500_000L, trend.last().incomeCents)
         assertEquals(550_000L, trend.last().spendingCents)
         assertEquals(-50_000L, trend.last().netCents)
+    }
+    private fun plannedFixture(): com.tallyzero.app.feature.reports.SpendingByCategorySummary {
+        val groups = listOf(
+            CategoryGroupEntity(id = "g-house", budgetId = "b1", name = "Housing", kind = "expense", sortOrder = 0),
+            CategoryGroupEntity(id = "g-food", budgetId = "b1", name = "Food", kind = "expense", sortOrder = 1),
+            CategoryGroupEntity(id = "g-save", budgetId = "b1", name = "Savings", kind = "savings", sortOrder = 2),
+            CategoryGroupEntity(id = "g-fun", budgetId = "b1", name = "Fun", kind = "expense", sortOrder = 3),
+        )
+        val items = listOf(
+            LineItemEntity(id = "i-rent", budgetId = "b1", groupId = "g-house", name = "Rent", plannedCents = 150_000L),
+            LineItemEntity(id = "i-groc", budgetId = "b1", groupId = "g-food", name = "Groceries", plannedCents = 60_000L),
+            LineItemEntity(id = "i-dine", budgetId = "b1", groupId = "g-food", name = "Dining", plannedCents = 20_000L),
+            LineItemEntity(id = "i-snack", budgetId = "b1", groupId = "g-food", name = "Snacks", plannedCents = 0L),
+            LineItemEntity(id = "i-ef", budgetId = "b1", groupId = "g-save", name = "Emergency", plannedCents = 270_000L),
+            LineItemEntity(id = "i-fun", budgetId = "b1", groupId = "g-fun", name = "Movies", plannedCents = 0L),
+        )
+        val txs = listOf(
+            TransactionWithSplits(
+                transaction = TransactionEntity(id = "t1", budgetId = "b1", kind = "expense", occurredOn = "2026-12-02", totalCents = 150_000L),
+                splits = listOf(TransactionSplitEntity(id = "s1", transactionId = "t1", lineItemId = "i-rent", amountCents = 150_000L)),
+            ),
+            TransactionWithSplits(
+                transaction = TransactionEntity(id = "t2", budgetId = "b1", kind = "expense", occurredOn = "2026-12-05", totalCents = 25_000L),
+                splits = listOf(TransactionSplitEntity(id = "s2", transactionId = "t2", lineItemId = "i-groc", amountCents = 25_000L)),
+            ),
+            // Unplanned "Fun" spending keeps a 0-planned category visible in Actual mode only.
+            TransactionWithSplits(
+                transaction = TransactionEntity(id = "t3", budgetId = "b1", kind = "expense", occurredOn = "2026-12-06", totalCents = 10_000L),
+                splits = listOf(TransactionSplitEntity(id = "s3", transactionId = "t3", lineItemId = "i-fun", amountCents = 10_000L)),
+            ),
+        )
+        return ReportsCalculations.computeSpendingByCategory(groups, items, txs)
+    }
+
+    @Test
+    fun spendingByCategory_actualMode_keepsExistingOrderAndShares() {
+        val summary = plannedFixture()
+        val view = ReportsCalculations.viewForMode(summary, SpendingReportMode.ACTUAL)
+        assertEquals(185_000L, view.totalCents)
+        assertEquals(summary.categories, view.categories)
+        assertEquals(listOf("Housing", "Food", "Fun", "Savings"), view.categories.map { it.groupName })
+    }
+
+    @Test
+    fun spendingByCategory_plannedMode_sortsByPlanned_filtersZeroPlanned_andComputesPlannedShares() {
+        val summary = plannedFixture()
+        val view = ReportsCalculations.viewForMode(summary, SpendingReportMode.PLANNED)
+        assertEquals(SpendingReportMode.PLANNED, view.mode)
+        assertEquals(500_000L, view.totalCents)
+        assertEquals(listOf("Savings", "Housing", "Food"), view.categories.map { it.groupName })
+        assertEquals(listOf(270_000L, 150_000L, 80_000L), view.categories.map { it.plannedCents })
+        assertEquals(listOf(5400, 3000, 1600), view.categories.map { it.plannedShareBps })
+
+        val food = view.categories[2]
+        assertEquals(listOf("Groceries", "Dining"), food.items.map { it.name })
+        assertEquals(listOf(1200, 400), food.items.map { it.plannedShareBps })
+        assertEquals(80_000L, ReportsCalculations.categoryAmount(food, SpendingReportMode.PLANNED))
+        assertEquals(25_000L, ReportsCalculations.categoryAmount(food, SpendingReportMode.ACTUAL))
+        assertEquals(1600, ReportsCalculations.categoryShare(food, SpendingReportMode.PLANNED))
+    }
+
+    @Test
+    fun spendingByCategory_plannedMode_isEmptyWhenNothingIsPlanned() {
+        val groups = listOf(
+            CategoryGroupEntity(id = "g-food", budgetId = "b1", name = "Food", kind = "expense", sortOrder = 0),
+        )
+        val items = listOf(
+            LineItemEntity(id = "i-groc", budgetId = "b1", groupId = "g-food", name = "Groceries", plannedCents = 0L),
+        )
+        val txs = listOf(
+            TransactionWithSplits(
+                transaction = TransactionEntity(id = "t1", budgetId = "b1", kind = "expense", occurredOn = "2026-12-02", totalCents = 1_000L),
+                splits = listOf(TransactionSplitEntity(id = "s1", transactionId = "t1", lineItemId = "i-groc", amountCents = 1_000L)),
+            ),
+        )
+        val summary = ReportsCalculations.computeSpendingByCategory(groups, items, txs)
+        assertEquals(1, ReportsCalculations.viewForMode(summary, SpendingReportMode.ACTUAL).categories.size)
+        val planned = ReportsCalculations.viewForMode(summary, SpendingReportMode.PLANNED)
+        assertEquals(0, planned.categories.size)
+        assertEquals(0L, planned.totalCents)
     }
 }

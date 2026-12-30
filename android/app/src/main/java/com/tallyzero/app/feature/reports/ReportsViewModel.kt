@@ -44,6 +44,7 @@ data class ReportsUiState(
     val activeMonth: YearMonthKey = YearMonthKey.current(),
     val hasBudgetForMonth: Boolean = false,
     val spendingSummary: SpendingByCategorySummary = SpendingByCategorySummary(0L, 0L, 0L, emptyList()),
+    val spendingMode: SpendingReportMode = SpendingReportMode.ACTUAL,
     val monthlyTrend: List<MonthlyTrendPoint> = emptyList(),
     val txExportScope: TransactionsExportScope = TransactionsExportScope.SELECTED_MONTH,
     val busyExport: ExportAction? = null,
@@ -55,6 +56,7 @@ private data class LocalReportsUiExtras(
     val txExportScope: TransactionsExportScope = TransactionsExportScope.SELECTED_MONTH,
     val busyExport: ExportAction? = null,
     val isRefreshing: Boolean = false,
+    val spendingMode: SpendingReportMode = SpendingReportMode.ACTUAL,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -111,6 +113,7 @@ class ReportsViewModel(
             spendingSummary = spendingSummary,
             monthlyTrend = trend,
             txExportScope = extras.txExportScope,
+            spendingMode = extras.spendingMode,
             busyExport = extras.busyExport,
             isRefreshing = extras.isRefreshing,
             syncStatus = syncStatus,
@@ -125,6 +128,10 @@ class ReportsViewModel(
         viewModelScope.launch {
             activeMonthStore.stepMonth(delta)
         }
+    }
+
+    fun setSpendingMode(mode: SpendingReportMode) {
+        localExtras.update { it.copy(spendingMode = mode) }
     }
 
     fun setTransactionsExportScope(scope: TransactionsExportScope) {

@@ -13,6 +13,8 @@ data class LineItemSpendingRow(
     val plannedCents: Long,
     /** Percentage share of total monthly spending in basis points (0..10000). */
     val shareBps: Int,
+    /** Percentage share of total planned outflow in basis points (0..10000). */
+    val plannedShareBps: Int = 0,
 )
 
 data class CategorySpendingRow(
@@ -24,12 +26,27 @@ data class CategorySpendingRow(
     /** Percentage share of total monthly spending in basis points (0..10000). */
     val shareBps: Int,
     val items: List<LineItemSpendingRow>,
+    /** Percentage share of total planned outflow in basis points (0..10000). */
+    val plannedShareBps: Int = 0,
 )
 
 data class SpendingByCategorySummary(
     val totalIncomeCents: Long,
     val totalSpentCents: Long,
     val netCents: Long,
+    val categories: List<CategorySpendingRow>,
+)
+
+/** Which figure the Spending by Category card displays. */
+enum class SpendingReportMode(val label: String) {
+    ACTUAL("Actual"),
+    PLANNED("Planned"),
+}
+
+/** Spending by Category rows prepared for one [SpendingReportMode]. */
+data class SpendingModeView(
+    val mode: SpendingReportMode,
+    val totalCents: Long,
     val categories: List<CategorySpendingRow>,
 )
 
@@ -163,7 +180,7 @@ object ReportsCalculations {
             spendingGroups
         }
 
-        val withShares = assignShares(finalCategories, totalSpentCents)
+        val withShares = assignPlannedShares(assignShares(finalCategories, totalSpentCents))
 
         return SpendingByCategorySummary(
             totalIncomeCents = totalIncomeCents,
@@ -201,6 +218,63 @@ object ReportsCalculations {
             )
         }
     }
+
+    /**
+     * Planned shares: each category / line item planned amount over the total planned outflow
+     * of the categories shown. Planned amounts are never negative in practice; any negative
+     * value gets a 0 share.
+     */
+    private fun assignPlannedShares(categories: List<CategorySpendingRow>): List<CategorySpendingRow> {
+        val totalPlanned = categories.sumOf { maxOf(it.plannedCents, 0L) }
+        return categories.map { c ->
+            c.copy(
+                plannedShareBps = shareBasisPoints(maxOf(c.plannedCents, 0L), totalPlanned),
+                items = c.items.map { it.copy(plannedShareBps = shareBasisPoints(maxOf(it.plannedCents, 0L), totalPlanned)) },
+            )
+        }
+    }
+
+    /**
+     * Prepares the Spending by Category rows for [mode].
+     * ACTUAL keeps the existing ordering and shares unchanged (the screen hides 0-actual rows).
+     * PLANNED drops categories and line items whose planned amount is 0 (including an
+     * Uncategorized bucket, which is never planned), sorts descending by planned amount,
+     * and exposes planned shares.
+     */
+    fun viewForMode(summary: SpendingByCategorySummary, mode: SpendingReportMode): SpendingModeView {
+        if (mode == SpendingReportMode.ACTUAL) {
+            return SpendingModeView(mode, summary.totalSpentCents, summary.categories)
+        }
+        val byPlannedCategory = compareByDescending<CategorySpendingRow> { it.plannedCents }
+            .thenBy { it.groupName.lowercase() }
+        val byPlannedItem = compareByDescending<LineItemSpendingRow> { it.plannedCents }
+            .thenBy { it.name.lowercase() }
+        val categories = summary.categories
+            .filter { it.plannedCents != 0L }
+            .map { c -> c.copy(items = c.items.filter { it.plannedCents != 0L }.sortedWith(byPlannedItem)) }
+            .sortedWith(byPlannedCategory)
+        return SpendingModeView(
+            mode = mode,
+            totalCents = categories.sumOf { it.plannedCents },
+            categories = categories,
+        )
+    }
+
+    /** Amount a category row shows in [mode]. */
+    fun categoryAmount(row: CategorySpendingRow, mode: SpendingReportMode): Long =
+        if (mode == SpendingReportMode.PLANNED) row.plannedCents else row.actualCents
+
+    /** Amount a line-item row shows in [mode]. */
+    fun lineItemAmount(row: LineItemSpendingRow, mode: SpendingReportMode): Long =
+        if (mode == SpendingReportMode.PLANNED) row.plannedCents else row.actualCents
+
+    /** Share a category row shows in [mode]. */
+    fun categoryShare(row: CategorySpendingRow, mode: SpendingReportMode): Int =
+        if (mode == SpendingReportMode.PLANNED) row.plannedShareBps else row.shareBps
+
+    /** Share a line-item row shows in [mode]. */
+    fun lineItemShare(row: LineItemSpendingRow, mode: SpendingReportMode): Int =
+        if (mode == SpendingReportMode.PLANNED) row.plannedShareBps else row.shareBps
 
     /**
      * Computes chronological month-over-month income, spending, and net trend

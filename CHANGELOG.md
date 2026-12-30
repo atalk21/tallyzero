@@ -2,6 +2,15 @@
 
 All notable changes to TallyZero are documented in this file.
 
+## [1.3.1] - 2026-12-30
+### Web & Android (`versionCode 115`)
+- Add an **Actual | Planned** toggle to the **Spending by category** report on the web Reports page and the Android Reports screen (defaults to **Actual**).
+- **Planned** shows each category group's and line item's planned amount, planned share of the total planned outflow, bar lengths scaled to planned amounts, and sorts categories and line items by planned amount (largest first). Groups and line items with nothing planned are hidden, including **Uncategorized** when its planned amount is `$0.00`, and a clear empty state appears when nothing is planned.
+- **Actual** keeps the existing behavior, including refund styling for net-negative amounts.
+- Web: Actual keeps the existing grouped Planned-vs-Actual chart and full breakdown table; Planned shows planned bars and a Planned / Share breakdown with a planned total.
+- Android: compact pill toggle in the Spending by Category card header, sized to fit narrow phones without clipping.
+- Backend: no API change; `GET /api/v1/reports/spending` already returns `planned_cents` for every category group and line item (plus `total_spent_planned_cents`). Added a test locking that contract.
+
 ## [1.3.0] - 2026-12-29
 ### Server, Web & Android (`versionCode 114`, DB migration `0012`, Room `v3 → v4`)
 - Add optional per-month **Budget start date** (`budgets.period_start_date`, defaulting to the 1st of the month) across backend, web, and Android (with a UTC-safe Material 3 calendar date picker on both Budget Start Date and Copy Month dialogs) so budgets starting on an early paycheck (e.g. Dec 30 for January) route new SimpleFIN and multi-month CSV imports automatically while keeping standard calendar-month budgets unchanged.
