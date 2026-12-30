@@ -43,6 +43,11 @@ data class ComputedBudget(
     val transactionCount: Int,
 )
 
+data class LineItemActuals(
+    val actualCents: Long,
+    val transactionCount: Int,
+)
+
 data class ItemTransactionRow(
     val transaction: TransactionEntity,
     val txWithSplits: TransactionWithSplits,
@@ -56,6 +61,65 @@ data class ItemTransactionRow(
  * All money math uses Long cents — never Float or Double.
  */
 object BudgetCalculations {
+
+    /**
+     * Signed contribution of one split toward its line item's actual.
+     * Transfers contribute nothing; refunds subtract so actuals are net of refunds.
+     * Shared by [computeBudget] and the Budget Item detail screen so they cannot drift.
+     */
+    fun signedSplitActualCents(kind: String, isTransfer: Boolean, amountCents: Long): Long = when {
+        isTransfer -> 0L
+        kind == "refund" -> -amountCents
+        else -> amountCents
+    }
+
+    /**
+     * Actual and transaction count for one line item across [transactions]
+     * (deleted transactions are ignored; each transaction counts once even if split).
+     */
+    fun lineItemActuals(
+        lineItemId: String,
+        transactions: List<TransactionWithSplits>,
+    ): LineItemActuals {
+        var actual = 0L
+        var count = 0
+        for (txWithSplits in transactions) {
+            val tx = txWithSplits.transaction
+            if (tx.deletedAt != null) continue
+            val matching = txWithSplits.splits.filter { it.lineItemId == lineItemId }
+            if (matching.isEmpty()) continue
+            count++
+            for (split in matching) {
+                actual += signedSplitActualCents(tx.kind, tx.isTransfer, split.amountCents)
+            }
+        }
+        return LineItemActuals(actualCents = actual, transactionCount = count)
+    }
+
+    /**
+     * Builds the [ComputedLineItem] shown on the Budget Item detail screen,
+     * using the same signed actuals as [computeBudget].
+     */
+    fun computeLineItem(
+        item: LineItemEntity,
+        groupKind: String,
+        transactions: List<TransactionWithSplits>,
+    ): ComputedLineItem {
+        val actuals = lineItemActuals(item.id, transactions)
+        val actual = actuals.actualCents
+        return ComputedLineItem(
+            entity = item,
+            groupKind = groupKind,
+            actualCents = actual,
+            remainingCents = item.plannedCents - actual,
+            sinkingAvailableCents = if (item.isSinkingFund) {
+                item.sinkingCarryoverCents + item.plannedCents - actual
+            } else {
+                null
+            },
+            transactionCount = actuals.transactionCount,
+        )
+    }
 
     fun statusFor(leftToBudgetCents: Long): String = when {
         leftToBudgetCents == 0L -> "zeroed"
@@ -130,12 +194,10 @@ object BudgetCalculations {
 
             val seenItemsInTx = mutableSetOf<String>()
             for (split in txWithSplits.splits) {
-                if (!tx.isTransfer) {
-                    // Refund splits subtract, so the line item's actual is net of refunds.
-                    val signed = if (tx.kind == "refund") -split.amountCents else split.amountCents
-                    actualByLineItem[split.lineItemId] =
-                        (actualByLineItem[split.lineItemId] ?: 0L) + signed
-                }
+                // Refund splits subtract, so the line item's actual is net of refunds; transfers add nothing.
+                actualByLineItem[split.lineItemId] =
+                    (actualByLineItem[split.lineItemId] ?: 0L) +
+                        signedSplitActualCents(tx.kind, tx.isTransfer, split.amountCents)
                 if (seenItemsInTx.add(split.lineItemId)) {
                     txCountByLineItem[split.lineItemId] =
                         (txCountByLineItem[split.lineItemId] ?: 0) + 1

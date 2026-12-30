@@ -2,6 +2,15 @@
 
 All notable changes to TallyZero are documented in this file.
 
+## [1.2.8] - 2026-12-29
+### Android (`versionCode 111`)
+- Fix the Budget Item detail screen adding refund transactions to a line item's Actual instead of subtracting them (e.g. Christmas showed `$167.44` spent instead of `$121.28`), which also made **Set planned to actual** appear already matched and left the sinking fund balance too low.
+- Share one signed line-item actual calculation (`BudgetCalculations.signedSplitActualCents` / `computeLineItem`) between the main Budget screen and the Budget Item detail screen so refund handling cannot drift again.
+- Add unit tests covering refunds on regular and sinking-fund line items through `observeComputedLineItem`, including Actual, Remaining, sinking-fund available, and **Set planned to actual** enabling.
+- Fix stale record versions (`409` version conflict) on Android: after a line item is created, edited, or deleted online and the budget has an auto-remainder item (whose `version` the server bumps without returning it), the app now pulls the latest server versions right away. A `409`/`412` version conflict on line item, group, or budget edits and deletes now rolls back and pulls the latest versions instead of staying stuck on the stale one.
+- Line item edits and deletes now send the newest `version` known in Room when the screen is still holding an older copy.
+- Add unit tests for the auto-remainder version refresh, the `409` conflict refresh, and sending the latest Room version.
+
 ## [1.2.7] - 2026-12-26
 ### Android (`versionCode 110`)
 - Treat HTTP `401` and `429` sync responses as retryable (`PENDING`) so transient auth or rate-limit errors retry automatically on the next sync.

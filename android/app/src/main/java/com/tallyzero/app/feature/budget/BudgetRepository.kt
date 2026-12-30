@@ -87,30 +87,8 @@ class BudgetRepository(
         ) { groups, items, transactions ->
             val item = items.firstOrNull { it.id == lineItemId && it.deletedAt == null } ?: return@combine null
             val group = groups.firstOrNull { it.id == item.groupId }
-            val liveTx = transactions.filter { it.transaction.deletedAt == null }
-            var actual = 0L
-            var count = 0
-            for (tx in liveTx) {
-                val matching = tx.splits.filter { it.lineItemId == lineItemId }
-                if (matching.isNotEmpty()) {
-                    count++
-                    if (!tx.transaction.isTransfer) {
-                        actual += matching.sumOf { it.amountCents }
-                    }
-                }
-            }
-            ComputedLineItem(
-                entity = item,
-                groupKind = group?.kind ?: "expense",
-                actualCents = actual,
-                remainingCents = item.plannedCents - actual,
-                sinkingAvailableCents = if (item.isSinkingFund) {
-                    item.sinkingCarryoverCents + item.plannedCents - actual
-                } else {
-                    null
-                },
-                transactionCount = count,
-            )
+            // Shared with computeBudget so refunds subtract here exactly as on the Budget screen.
+            BudgetCalculations.computeLineItem(item, group?.kind ?: "expense", transactions)
         }
     }
 
@@ -238,6 +216,7 @@ class BudgetRepository(
             RepoResult.Success(optimistic, queuedOffline = true)
         } catch (e: HttpException) {
             budgetDao.upsertBudget(budget)
+            if (isVersionConflict(e.code())) refreshVersionsFromServer()
             RepoResult.Error(parseHttpError(e))
         } catch (e: Exception) {
             budgetDao.upsertBudget(budget)
@@ -281,6 +260,7 @@ class BudgetRepository(
             val resp = budgetApi.deleteBudget(budget.id, version = budget.version)
             if (!resp.isSuccessful && resp.code() != 404) {
                 budgetDao.upsertBudget(budget)
+                if (isVersionConflict(resp.code())) refreshVersionsFromServer()
                 return RepoResult.Error("Could not delete budget (HTTP ${resp.code()})")
             }
             RepoResult.Success(Unit)
@@ -297,6 +277,7 @@ class BudgetRepository(
             RepoResult.Success(Unit, queuedOffline = true)
         } catch (e: Exception) {
             budgetDao.upsertBudget(budget)
+            if (e is HttpException && isVersionConflict(e.code())) refreshVersionsFromServer()
             RepoResult.Error(e.message ?: "Failed to delete budget")
         }
     }
@@ -390,6 +371,7 @@ class BudgetRepository(
             RepoResult.Success(optimistic, queuedOffline = true)
         } catch (e: HttpException) {
             budgetDao.upsertGroup(group)
+            if (isVersionConflict(e.code())) refreshVersionsFromServer()
             RepoResult.Error(parseHttpError(e))
         } catch (e: Exception) {
             budgetDao.upsertGroup(group)
@@ -411,6 +393,7 @@ class BudgetRepository(
                     budgetDao.upsertGroup(group)
                     budgetDao.upsertLineItems(items)
                 }
+                if (isVersionConflict(resp.code())) refreshVersionsFromServer()
                 return RepoResult.Error("Could not delete group (HTTP ${resp.code()})")
             }
             RepoResult.Success(Unit)
@@ -430,6 +413,7 @@ class BudgetRepository(
                 budgetDao.upsertGroup(group)
                 budgetDao.upsertLineItems(items)
             }
+            if (e is HttpException && isVersionConflict(e.code())) refreshVersionsFromServer()
             RepoResult.Error(e.message ?: "Failed to delete group")
         }
     }
@@ -467,7 +451,37 @@ class BudgetRepository(
         }
     }
 
-    private suspend fun recomputeAutoRemainderLocally(budgetId: String, preferredAutoId: String? = null) {
+    /**
+     * Pulls the server's latest records (including `version`) into Room. Best effort: the edit that
+     * triggered this already succeeded or was already rolled back, so a sync failure is ignored.
+     */
+    private suspend fun refreshVersionsFromServer() {
+        runCatching { syncEngine.syncNow() }
+    }
+
+    private suspend fun budgetHasAutoRemainder(budgetId: String): Boolean =
+        budgetDao.getLineItemsForBudget(budgetId).any {
+            it.autoRemainder && it.deletedAt == null && it.archivedAt == null
+        }
+
+    /**
+     * The server bumps the `version` of auto-remainder line items when other line items in the
+     * budget change, but only returns the edited item. Pull so Room does not keep a stale version.
+     */
+    private suspend fun refreshIfAutoRemainderAffected(budgetId: String, localRemainderChanged: Boolean) {
+        if (localRemainderChanged || budgetHasAutoRemainder(budgetId)) {
+            refreshVersionsFromServer()
+        }
+    }
+
+    private fun isVersionConflict(code: Int): Boolean = code == 409 || code == 412
+
+    /** Latest known version for [item]: UI state can lag behind Room after a background sync. */
+    private suspend fun latestLineItemVersion(item: LineItemEntity): Int =
+        maxOf(item.version, budgetDao.getLineItemById(item.id)?.version ?: item.version)
+
+    /** @return true if any line item in the budget was changed locally. */
+    private suspend fun recomputeAutoRemainderLocally(budgetId: String, preferredAutoId: String? = null): Boolean {
         val groups = budgetDao.getGroupsForBudget(budgetId)
         val items = budgetDao.getLineItemsForBudget(budgetId)
         val normalized = if (preferredAutoId != null) {
@@ -482,6 +496,7 @@ class BudgetRepository(
         if (changed.isNotEmpty()) {
             budgetDao.upsertLineItems(changed)
         }
+        return changed.isNotEmpty()
     }
 
     suspend fun createLineItem(
@@ -536,7 +551,9 @@ class BudgetRepository(
             val dto = budgetApi.createLineItem(groupId, request)
             val entity = SyncMappers.lineItemFromDto(dto)
             budgetDao.upsertLineItem(entity)
-            recomputeAutoRemainderLocally(budgetId, preferredAutoId = if (entity.autoRemainder) entity.id else null)
+            val remainderChanged =
+                recomputeAutoRemainderLocally(budgetId, preferredAutoId = if (entity.autoRemainder) entity.id else null)
+            refreshIfAutoRemainderAffected(budgetId, remainderChanged)
             RepoResult.Success(entity)
         } catch (_: IOException) {
             syncEngine.enqueueMutation(
@@ -567,6 +584,7 @@ class BudgetRepository(
         dueDay: Int? = null,
         autoRemainder: Boolean? = null,
     ): RepoResult<LineItemEntity> {
+        val baseVersion = latestLineItemVersion(item)
         val nextName = name?.trim() ?: item.name
         if (nextName.isEmpty()) return RepoResult.Error("Item name cannot be empty")
         val nextPlanned = plannedCents ?: item.plannedCents
@@ -591,6 +609,7 @@ class BudgetRepository(
             sinkingTargetCents = if (isSinkingFund == false) null else (sinkingTargetCents ?: item.sinkingTargetCents),
             dueDay = dueDay ?: item.dueDay,
             autoRemainder = nextAutoRemainder,
+            version = baseVersion,
             updatedAt = now,
         )
         budgetDao.upsertLineItem(optimistic)
@@ -600,7 +619,7 @@ class BudgetRepository(
         )
 
         val request = LineItemUpdateRequestDto(
-            version = item.version,
+            version = baseVersion,
             name = if (name != null) nextName else null,
             plannedCents = plannedCents,
             groupId = if (groupId != null && groupId != item.groupId) groupId else null,
@@ -613,10 +632,11 @@ class BudgetRepository(
             val dto = budgetApi.updateLineItem(item.id, request)
             val entity = SyncMappers.lineItemFromDto(dto)
             budgetDao.upsertLineItem(entity)
-            recomputeAutoRemainderLocally(
+            val remainderChanged = recomputeAutoRemainderLocally(
                 budgetId = item.budgetId,
                 preferredAutoId = if (entity.autoRemainder) entity.id else null,
             )
+            refreshIfAutoRemainderAffected(item.budgetId, remainderChanged)
             RepoResult.Success(entity)
         } catch (_: IOException) {
             syncEngine.enqueueMutation(
@@ -626,12 +646,14 @@ class BudgetRepository(
                 endpoint = "api/v1/line-items/${item.id}",
                 httpMethod = "PATCH",
                 payloadJson = json.encodeToString(request),
-                baseVersion = item.version,
+                baseVersion = baseVersion,
                 baseUpdatedAt = item.updatedAt,
             )
             RepoResult.Success(optimistic, queuedOffline = true)
         } catch (e: HttpException) {
             budgetDao.upsertLineItem(item)
+            recomputeAutoRemainderLocally(item.budgetId)
+            if (isVersionConflict(e.code())) refreshVersionsFromServer()
             RepoResult.Error(parseHttpError(e))
         } catch (e: Exception) {
             budgetDao.upsertLineItem(item)
@@ -641,6 +663,7 @@ class BudgetRepository(
 
     suspend fun deleteLineItem(item: LineItemEntity): RepoResult<Unit> {
         val now = Instant.now().toString()
+        val baseVersion = latestLineItemVersion(item)
         val hasHistoricalSplits = transactionDao.sumLiveSplitsForLineItem(item.id) > 0L
         if (hasHistoricalSplits) {
             budgetDao.upsertLineItem(
@@ -654,28 +677,32 @@ class BudgetRepository(
         } else {
             budgetDao.markLineItemDeleted(item.id, now)
         }
-        recomputeAutoRemainderLocally(item.budgetId)
+        val remainderChanged = recomputeAutoRemainderLocally(item.budgetId)
         return try {
-            val resp = budgetApi.deleteLineItem(item.id, version = item.version)
+            val resp = budgetApi.deleteLineItem(item.id, version = baseVersion)
             if (!resp.isSuccessful && resp.code() != 404) {
                 budgetDao.upsertLineItem(item)
                 recomputeAutoRemainderLocally(item.budgetId)
+                if (isVersionConflict(resp.code())) refreshVersionsFromServer()
                 return RepoResult.Error("Could not delete item (HTTP ${resp.code()})")
             }
+            refreshIfAutoRemainderAffected(item.budgetId, remainderChanged)
             RepoResult.Success(Unit)
         } catch (_: IOException) {
             syncEngine.enqueueMutation(
                 entityType = "line_item",
                 entityId = item.id,
                 operation = "DELETE",
-                endpoint = "api/v1/line-items/${item.id}?version=${item.version}",
+                endpoint = "api/v1/line-items/${item.id}?version=${baseVersion}",
                 httpMethod = "DELETE",
-                baseVersion = item.version,
+                baseVersion = baseVersion,
                 baseUpdatedAt = item.updatedAt,
             )
             RepoResult.Success(Unit, queuedOffline = true)
         } catch (e: Exception) {
             budgetDao.upsertLineItem(item)
+            recomputeAutoRemainderLocally(item.budgetId)
+            if (e is HttpException && isVersionConflict(e.code())) refreshVersionsFromServer()
             RepoResult.Error(e.message ?: "Failed to delete item")
         }
     }
