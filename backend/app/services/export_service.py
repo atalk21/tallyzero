@@ -724,6 +724,7 @@ def _month_summaries(ds: dict, as_of: date | None = None) -> list[dict]:
             {
                 "month": month_key(m["year"], m["month"]),
                 "label": month_label(m["year"], m["month"]),
+                "period_start_date": m["period_start_date"].isoformat() if m.get("period_start_date") else None,
                 "planned_income_cents": m["planned_income_cents"],
                 "actual_income_cents": m["actual_income_cents"],
                 "planned_expense_cents": m["planned_expense_cents"],
@@ -1177,6 +1178,8 @@ def ai_context_markdown(
         L.append(f"### {s['label']}")
         L.append("")
         L.append(f"- Planned income: {M(s['planned_income_cents'])}; planned outflow (expenses & savings): {M(s['planned_outflow_cents'])}")
+        if s.get("period_start_date"):
+            L.append(f"- Budget period starts: {s['period_start_date']}")
         L.append(f"- Period status: {s['period_status_label']}")
         L.append(f"- Left to Budget: {M(s['left_to_budget_cents'])} ({s['status'].replace('_', ' ')})")
         L.append(f"- Starting Checking Balance: {M(s['starting_checking_balance_cents'])}")

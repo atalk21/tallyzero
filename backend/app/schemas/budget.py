@@ -28,6 +28,7 @@ class BudgetCreate(_Strict):
     seed_default_groups: bool = False
     apply_recurring_bills: bool = False
     starting_checking_balance_cents: SignedCents = 0
+    period_start_date: date | None = None
 
     @field_validator("currency_code")
     @classmethod
@@ -42,6 +43,7 @@ class BudgetUpdate(_Strict):
     version: int = Field(ge=1)
     currency_code: str | None = Field(default=None, min_length=3, max_length=3)
     starting_checking_balance_cents: SignedCents | None = None
+    period_start_date: date | None = None
 
     @field_validator("currency_code")
     @classmethod
@@ -51,11 +53,16 @@ class BudgetUpdate(_Strict):
         return BudgetCreate._currency(v)
 
 
+class BudgetCopyRequest(_Strict):
+    period_start_date: date | None = None
+
+
 class BudgetSummary(BaseModel):
     id: uuid.UUID
     year: int
     month: int
     currency_code: str
+    period_start_date: date | None = None
     version: int
     updated_at: datetime
     planned_income_cents: int

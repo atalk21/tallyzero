@@ -352,12 +352,14 @@ fun BudgetItemTransactionsScreen(
             targetMonth = state.activeMonth,
             lineItemOptions = editorOptions,
             merchantRules = txState.merchantRules,
+            availableBudgets = txState.allBudgets,
+            loadLineItemsForBudget = transactionsViewModel::loadLineItemOptions,
             defaultLineItemId = if (existing == null) lineItemId else null,
             onDismiss = {
                 showTxEditor = false
                 editorTarget = null
             },
-            onSave = { kind, occurredOn, merchant, memo, totalCents, isTransfer, isPending, splits, saveRule, ruleGroup, ruleItem ->
+            onSave = { targetBudgetId, kind, occurredOn, merchant, memo, totalCents, isTransfer, isPending, splits, saveRule, ruleGroup, ruleItem ->
                 showTxEditor = false
                 editorTarget = null
                 if (existing == null) {
@@ -389,6 +391,7 @@ fun BudgetItemTransactionsScreen(
                         saveMerchantRule = saveRule,
                         merchantRuleGroupName = ruleGroup,
                         merchantRuleLineItemName = ruleItem,
+                        targetBudgetId = targetBudgetId.ifBlank { existing.transaction.budgetId },
                     )
                 }
             },

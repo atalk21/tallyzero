@@ -90,6 +90,7 @@ fun BudgetScreen(
     // Dialog states
     var showMenu by remember { mutableStateOf(false) }
     var showStartingBalanceDialog by remember { mutableStateOf(false) }
+    var showPeriodStartDialog by remember { mutableStateOf(false) }
     var copyDialogOverwrite by remember { mutableStateOf<Boolean?>(null) }
     var showZeroConfirm by remember { mutableStateOf(false) }
     var showDeleteBudgetConfirm by remember { mutableStateOf(false) }
@@ -170,6 +171,13 @@ fun BudgetScreen(
                                     },
                                 )
                             } else {
+                                DropdownMenuItem(
+                                    text = { Text("Budget start date…") },
+                                    onClick = {
+                                        showMenu = false
+                                        showPeriodStartDialog = true
+                                    },
+                                )
                                 DropdownMenuItem(
                                     text = { Text("Copy / overwrite from month…") },
                                     onClick = {
@@ -257,6 +265,26 @@ fun BudgetScreen(
 
                         // Unpinned scrolling top summary: 2-up cards + 3-stat strip
                         item(key = "summary") {
+                            val startPill = formatPeriodStartPill(
+                                budget.budget.year,
+                                budget.budget.month,
+                                budget.budget.periodStartDate,
+                            )
+                            if (startPill != null) {
+                                Surface(
+                                    onClick = { showPeriodStartDialog = true },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier.padding(bottom = 8.dp),
+                                ) {
+                                    Text(
+                                        text = startPill,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
                             BudgetSummaryHeader(
                                 budget = budget,
                                 onEditStartingBalance = {
@@ -353,6 +381,17 @@ fun BudgetScreen(
     }
 
     // --- Dialogs ---
+    if (showPeriodStartDialog && budget != null) {
+        PeriodStartDateDialog(
+            budget = budget.budget,
+            onDismiss = { showPeriodStartDialog = false },
+            onSave = { nextStart ->
+                showPeriodStartDialog = false
+                viewModel.updatePeriodStartDate(budget.budget, nextStart)
+            },
+        )
+    }
+
     if (showStartingBalanceDialog && budget != null) {
         StartingBalanceDialog(
             budget = budget,
@@ -498,9 +537,14 @@ fun BudgetScreen(
             availableSources = sources,
             overwrite = overwrite,
             onDismiss = { copyDialogOverwrite = null },
-            onSelectSource = { srcYear, srcMonth ->
+            onSelectSource = { srcYear, srcMonth, periodStartDate ->
                 copyDialogOverwrite = null
-                viewModel.copyFromMonth(srcYear, srcMonth, overwrite = overwrite)
+                viewModel.copyFromMonth(
+                    srcYear,
+                    srcMonth,
+                    overwrite = overwrite,
+                    periodStartDate = periodStartDate,
+                )
             },
         )
     }

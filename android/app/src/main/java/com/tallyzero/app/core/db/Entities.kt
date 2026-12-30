@@ -29,6 +29,7 @@ data class BudgetEntity(
     @ColumnInfo(name = "created_at") val createdAt: String = "",
     @ColumnInfo(name = "updated_at") val updatedAt: String = "",
     @ColumnInfo(name = "deleted_at") val deletedAt: String? = null,
+    @ColumnInfo(name = "period_start_date") val periodStartDate: String? = null,
 )
 
 @Entity(

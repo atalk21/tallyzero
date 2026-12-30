@@ -1,3 +1,4 @@
+import { defaultPeriodStartDate, formatPeriodStartPill } from "../lib/budgetPeriod";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -125,6 +126,48 @@ export function BudgetPage() {
   const [editingStartBal, setEditingStartBal] = useState(false);
   const [startBalCents, setStartBalCents] = useState<number>(0);
   const [savingStartBal, setSavingStartBal] = useState(false);
+
+  // Period start date modal state
+  const [periodModalOpen, setPeriodModalOpen] = useState(false);
+  const [periodStartInput, setPeriodStartInput] = useState("");
+  const [savingPeriodStart, setSavingPeriodStart] = useState(false);
+  const [copyPeriodStartInput, setCopyPeriodStartInput] = useState("");
+
+  const openPeriodStartModal = () => {
+    if (!budget) return;
+    setPeriodStartInput(budget.period_start_date ?? "");
+    setPeriodModalOpen(true);
+  };
+
+  const savePeriodStartDate = async (nextDate: string | null) => {
+    if (!budget) return;
+    setSavingPeriodStart(true);
+    try {
+      await api.updateBudget(budget.id, {
+        version: budget.version,
+        period_start_date: nextDate,
+      });
+      setPeriodModalOpen(false);
+      pushToast(
+        "success",
+        nextDate ? `Budget period starts ${nextDate}` : "Budget start date reset to the 1st"
+      );
+      await invalidateAll();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        pushToast("warning", "Budget changed on another device", "Refreshed the latest copy.");
+        await invalidateAll();
+      } else {
+        pushToast(
+          "error",
+          "Could not update start date",
+          err instanceof Error ? err.message : undefined
+        );
+      }
+    } finally {
+      setSavingPeriodStart(false);
+    }
+  };
 
   const saveStartingBalance = async (newCents: number) => {
     if (!budget) return;
@@ -511,6 +554,7 @@ export function BudgetPage() {
   const monthLabel = formatMonthLabel(year, month);
 
   const openSourcePicker = (mode: "overwrite" | "copy-into-empty") => {
+    setCopyPeriodStartInput("");
     setSourceMonthId("");
     setActionModal(mode);
   };
@@ -550,7 +594,14 @@ export function BudgetPage() {
     const overwrite = actionModal === "overwrite";
     setActionBusy(true);
     try {
-      await api.copyBudget(year, month, selectedSource.year, selectedSource.month, overwrite);
+      await api.copyBudget(
+        year,
+        month,
+        selectedSource.year,
+        selectedSource.month,
+        overwrite,
+        copyPeriodStartInput.trim() ? copyPeriodStartInput.trim() : undefined
+      );
       pushToast(
         "success",
         `${overwrite ? "Replaced" : "Filled"} ${monthLabel} with a copy of ${formatMonthLabel(
@@ -583,9 +634,21 @@ export function BudgetPage() {
           >
             <ChevronLeft className="h-4 w-4" />
           </button>
-          <h1 className="min-w-[200px] text-center font-serif text-2xl font-semibold tracking-tight text-[#1E293B]">
-            {formatMonthLabel(year, month)}
-          </h1>
+          <div className="flex min-w-[200px] flex-col items-center">
+            <h1 className="text-center font-serif text-2xl font-semibold tracking-tight text-[#1E293B]">
+              {formatMonthLabel(year, month)}
+            </h1>
+            {budget && formatPeriodStartPill(year, month, budget.period_start_date) && (
+              <button
+                type="button"
+                onClick={openPeriodStartModal}
+                className="mt-0.5 rounded-full bg-[#F0FDFA] px-2.5 py-0.5 text-xs font-medium text-[#0F766E] ring-1 ring-inset ring-[#99F6E4] hover:bg-[#CCFBF1]"
+                title="Custom budget period start date — click to edit"
+              >
+                {formatPeriodStartPill(year, month, budget.period_start_date)}
+              </button>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => {
@@ -602,6 +665,7 @@ export function BudgetPage() {
         {budget && (
           <div className="flex flex-wrap items-center gap-2">
             <BudgetActionsMenu
+              onPeriodStartDate={openPeriodStartModal}
               onZeroPlanned={() => setActionModal("zero")}
               onOverwriteFromMonth={() => openSourcePicker("overwrite")}
               onResetMonth={() => setActionModal("reset")}
@@ -1689,6 +1753,21 @@ export function BudgetPage() {
                 );
               })}
             </ul>
+            <div className="mt-4">
+              <label htmlFor="copy-period-start" className="block text-sm font-medium text-[#1E293B]">
+                Period start date <span className="font-normal text-[#64748B]">(optional — defaults to {defaultPeriodStartDate(year, month)})</span>
+              </label>
+              <input
+                id="copy-period-start"
+                type="date"
+                value={copyPeriodStartInput}
+                onChange={(e) => setCopyPeriodStartInput(e.target.value)}
+                className="mt-1.5 w-full rounded-lg border border-[#E7E5E4] bg-white px-3 py-2 text-sm text-[#1E293B]"
+              />
+              <p className="mt-1 text-xs text-[#64748B]">
+                New SimpleFIN imports on or after this date route into {monthLabel} automatically.
+              </p>
+            </div>
             {actionModal === "overwrite" && (
               <div
                 role="alert"
@@ -1759,6 +1838,65 @@ export function BudgetPage() {
           >
             {actionBusy ? "Deleting…" : "Delete this month"}
           </button>
+        </div>
+      </Modal>
+
+
+      {/* Budget Period Start Date Modal */}
+      <Modal
+        open={periodModalOpen}
+        onClose={() => !savingPeriodStart && setPeriodModalOpen(false)}
+        title={`${monthLabel} start date`}
+        subtitle="Optional. Leave blank to start on the 1st of the month. New bank imports on or after this date route into this month."
+      >
+        <div className="space-y-4">
+          <div>
+            <label htmlFor="budget-period-start-date" className="block text-sm font-medium text-[#1E293B]">
+              Start date
+            </label>
+            <input
+              id="budget-period-start-date"
+              type="date"
+              value={periodStartInput}
+              onChange={(e) => setPeriodStartInput(e.target.value)}
+              className="mt-1.5 w-full rounded-lg border border-[#E7E5E4] bg-white px-3 py-2 text-sm text-[#1E293B]"
+            />
+            <p className="mt-1.5 text-xs text-[#64748B]">
+              Default: {defaultPeriodStartDate(year, month)}. Existing transactions are never moved automatically when you change this.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+            {budget?.period_start_date ? (
+              <button
+                type="button"
+                disabled={savingPeriodStart}
+                onClick={() => savePeriodStartDate(null)}
+                className="rounded-lg border border-[#E7E5E4] bg-white px-3 py-2 text-sm font-medium text-[#64748B] hover:bg-[#FAF9F6] hover:text-[#1E293B] disabled:opacity-50"
+              >
+                Reset to 1st of month
+              </button>
+            ) : (
+              <span />
+            )}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={savingPeriodStart}
+                onClick={() => setPeriodModalOpen(false)}
+                className="rounded-lg border border-[#E7E5E4] bg-white px-4 py-2 text-sm font-medium text-[#1E293B] hover:bg-[#FAF9F6] disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingPeriodStart}
+                onClick={() => savePeriodStartDate(periodStartInput.trim() || null)}
+                className="rounded-lg bg-[#0F766E] px-4 py-2 text-sm font-medium text-white hover:bg-[#115E59] disabled:opacity-50"
+              >
+                {savingPeriodStart ? "Saving…" : "Save"}
+              </button>
+            </div>
+          </div>
         </div>
       </Modal>
 

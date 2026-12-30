@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.tallyzero.app.core.config.ActiveMonthStore
 import com.tallyzero.app.core.config.YearMonthKey
+import com.tallyzero.app.core.db.BudgetEntity
 import com.tallyzero.app.core.db.MerchantRuleEntity
 import com.tallyzero.app.core.db.PendingMutationEntity
 import com.tallyzero.app.core.db.TransactionWithSplits
@@ -31,6 +32,7 @@ data class TransactionsUiState(
     val uncategorizedOnly: Boolean = false,
     val uncategorizedCount: Int = 0,
     val merchantRules: List<MerchantRuleEntity> = emptyList(),
+    val allBudgets: List<BudgetEntity> = emptyList(),
     val feedState: TransactionsFeedState = TransactionsFeedState.Loaded(
         rows = emptyList(),
         targetBudgetIdForAdd = null,
@@ -82,18 +84,21 @@ class TransactionsViewModel(
         repository.observeFeed(scope, month)
     }
 
-    private val syncIssuesFlow = combine(
+    private val metaFlow = combine(
+        repository.observeMerchantRules(),
+        repository.observeLiveBudgets(),
         syncEngine.conflictsFlow,
         syncEngine.failedMutationsFlow,
-    ) { conflicts, failed -> conflicts to failed }
+    ) { rules, budgets, conflicts, failed ->
+        Quad(rules, budgets, conflicts, failed)
+    }
 
     val uiState: StateFlow<TransactionsUiState> = combine(
         activeMonthStore.activeMonthFlow,
         feedFlow,
-        repository.observeMerchantRules(),
-        syncIssuesFlow,
+        metaFlow,
         local,
-    ) { month, feed, rules, (conflicts, failedMutations), localState ->
+    ) { month, feed, (rules, allBudgets, conflicts, failedMutations), localState ->
         val uncatCount = when (feed) {
             is TransactionsFeedState.NoBudgetForMonth -> 0
             is TransactionsFeedState.Loaded -> feed.rows.count { it.isUncategorized }
@@ -118,6 +123,7 @@ class TransactionsViewModel(
             uncategorizedOnly = localState.uncategorizedOnly,
             uncategorizedCount = uncatCount,
             merchantRules = rules,
+            allBudgets = allBudgets,
             feedState = feed,
             filteredRows = filtered,
             conflicts = conflicts,
@@ -296,6 +302,7 @@ class TransactionsViewModel(
         saveMerchantRule: Boolean = false,
         merchantRuleGroupName: String? = null,
         merchantRuleLineItemName: String? = null,
+        targetBudgetId: String = existing.transaction.budgetId,
     ) {
         viewModelScope.launch {
             local.update { it.copy(isWorking = true, error = null, message = null) }
@@ -310,6 +317,7 @@ class TransactionsViewModel(
                     isTransfer = isTransfer,
                     isPending = isPending,
                     splits = splits,
+                    targetBudgetId = targetBudgetId,
                 )
             ) {
                 is RepoResult.Success -> {
@@ -440,3 +448,5 @@ class TransactionsViewModel(
         }
     }
 }
+
+private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)

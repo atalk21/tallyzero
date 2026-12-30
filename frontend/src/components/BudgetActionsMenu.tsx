@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronsDownUp, ChevronsUpDown, Copy, Eraser, MoreHorizontal, Trash2 } from "lucide-react";
+import { Calendar, ChevronDown, ChevronsDownUp, ChevronsUpDown, Copy, Eraser, MoreHorizontal, Trash2 } from "lucide-react";
 
 interface BudgetActionsMenuProps {
+  onPeriodStartDate?: () => void;
   onZeroPlanned: () => void;
   onOverwriteFromMonth: () => void;
   onResetMonth: () => void;
@@ -11,6 +12,7 @@ interface BudgetActionsMenuProps {
 
 /** Dropdown of month-level budget actions on the Budget page. */
 export function BudgetActionsMenu({
+  onPeriodStartDate,
   onZeroPlanned,
   onOverwriteFromMonth,
   onResetMonth,
@@ -70,6 +72,12 @@ export function BudgetActionsMenu({
           aria-label="Budget actions"
           className="absolute left-0 sm:left-auto sm:right-0 z-30 mt-2 w-64 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-[#E7E5E4] bg-white py-1 shadow-lg"
         >
+          {onPeriodStartDate && (
+            <button type="button" role="menuitem" className={itemClass} onClick={() => choose(onPeriodStartDate)}>
+              <Calendar className="h-4 w-4 text-[#64748B]" />
+              Budget start date…
+            </button>
+          )}
           <button type="button" role="menuitem" className={itemClass} onClick={() => choose(onZeroPlanned)}>
             <Eraser className="h-4 w-4 text-[#64748B]" />
             Zero out planned amounts

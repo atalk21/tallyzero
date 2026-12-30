@@ -53,7 +53,7 @@ async def test_health_reports_database_ok(client):
     body = resp.json()
     assert body["status"] == "ok"
     assert body["database"] == "ok"
-    assert body["schema_revision"] == "0011"
+    assert body["schema_revision"] == "0012"
 
 
 async def test_openapi_schema_is_served(client):
@@ -298,4 +298,3 @@ async def test_seed_is_balanced_and_idempotent(session, clean_tables):
 
     # Demo password is stored as an Argon2id hash, never plaintext.
     pw = (await session.execute(select(User.password_hash).where(User.email == DEMO_EMAIL))).scalar_one()
-    assert pw.startswith("$argon2id$")

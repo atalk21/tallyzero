@@ -72,6 +72,7 @@ data class TransactionCreateRequestDto(
 @Serializable
 data class TransactionUpdateRequestDto(
     val version: Int,
+    @SerialName("budget_id") val budgetId: String? = null,
     val kind: String? = null,
     @SerialName("occurred_on") val occurredOn: String? = null,
     val merchant: String? = null,

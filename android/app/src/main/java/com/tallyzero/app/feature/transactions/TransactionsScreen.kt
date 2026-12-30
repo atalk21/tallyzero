@@ -506,8 +506,10 @@ fun TransactionsScreen(
             targetMonth = activeEditor.targetMonth,
             lineItemOptions = activeEditor.lineItems,
             merchantRules = state.merchantRules,
+            availableBudgets = state.allBudgets,
+            loadLineItemsForBudget = viewModel::loadLineItemOptions,
             onDismiss = { editorSession = null },
-            onSave = { kind, occurredOn, merchant, memo, totalCents, isTransfer, isPending, splits, saveRule, ruleGroup, ruleItem ->
+            onSave = { targetBudgetId, kind, occurredOn, merchant, memo, totalCents, isTransfer, isPending, splits, saveRule, ruleGroup, ruleItem ->
                 if (activeEditor.existing == null) {
                     viewModel.createTransaction(
                         budgetId = activeEditor.budgetId,
@@ -537,6 +539,7 @@ fun TransactionsScreen(
                         saveMerchantRule = saveRule,
                         merchantRuleGroupName = ruleGroup,
                         merchantRuleLineItemName = ruleItem,
+                        targetBudgetId = targetBudgetId.ifBlank { activeEditor.existing.transaction.budgetId },
                     )
                 }
                 editorSession = null

@@ -376,11 +376,20 @@ export const api = {
     currency_code?: string;
     seed_default_groups?: boolean;
     apply_recurring_bills?: boolean;
+    period_start_date?: string | null;
   }) => apiFetch<BudgetDetail>("/budgets", { method: "POST", body }),
-  copyBudget: (year: number, month: number, srcYear: number, srcMonth: number, overwrite = false) =>
+  copyBudget: (
+    year: number,
+    month: number,
+    srcYear: number,
+    srcMonth: number,
+    overwrite = false,
+    periodStartDate?: string | null
+  ) =>
     apiFetch<BudgetDetail>(`/budgets/${year}/${month}/copy-from/${srcYear}/${srcMonth}`, {
       method: "POST",
       params: overwrite ? { overwrite: true } : undefined,
+      body: periodStartDate !== undefined ? { period_start_date: periodStartDate } : undefined,
     }),
   updateBudget: (
     budgetId: string,
@@ -388,6 +397,7 @@ export const api = {
       version: number;
       currency_code?: string;
       starting_checking_balance_cents?: number;
+      period_start_date?: string | null;
     }
   ) => apiFetch<BudgetDetail>(`/budgets/${budgetId}`, { method: "PATCH", body }),
   zeroBudgetPlanned: (budgetId: string) =>
@@ -469,6 +479,7 @@ export const api = {
     txId: string,
     body: {
       version: number;
+      budget_id?: string;
       kind?: TxKind;
       occurred_on?: string;
       merchant?: string | null;

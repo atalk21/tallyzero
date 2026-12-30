@@ -168,7 +168,12 @@ class BudgetViewModel(
         }
     }
 
-    fun copyFromMonth(sourceYear: Int, sourceMonth: Int, overwrite: Boolean) {
+    fun copyFromMonth(
+        sourceYear: Int,
+        sourceMonth: Int,
+        overwrite: Boolean,
+        periodStartDate: String? = null,
+    ) {
         val month = uiState.value.activeMonth
         runRepoAction(if (overwrite) "Budget overwritten" else "Budget copied") {
             repository.copyBudget(
@@ -177,6 +182,7 @@ class BudgetViewModel(
                 sourceYear = sourceYear,
                 sourceMonth = sourceMonth,
                 overwrite = overwrite,
+                periodStartDate = periodStartDate,
             )
         }
     }
@@ -184,6 +190,14 @@ class BudgetViewModel(
     fun updateStartingCheckingBalance(budget: BudgetEntity, startingCents: Long) {
         runRepoAction("Starting balance updated") {
             repository.updateStartingCheckingBalance(budget, startingCents)
+        }
+    }
+
+    fun updatePeriodStartDate(budget: BudgetEntity, periodStartDate: String?) {
+        val clean = periodStartDate?.trim()?.ifBlank { null }
+        val msg = if (clean != null) "Start date set to $clean" else "Start date reset to the 1st"
+        runRepoAction(msg) {
+            repository.updatePeriodStartDate(budget, clean)
         }
     }
 

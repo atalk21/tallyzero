@@ -191,3 +191,154 @@ async def budget_for_user(db: AsyncSession, user_id: uuid.UUID, budget_id: uuid.
     if b is None:
         raise ProblemException(404, "Budget not found")
     return b
+
+
+async def _ensure_fallback_line_item(
+    db: AsyncSession,
+    budget: Budget,
+    kind: str,
+    is_transfer: bool,
+) -> LineItem:
+    """Resolve or create a fallback line item in budget when moving a transaction without a name match."""
+    groups = list(
+        (
+            await db.execute(
+                select(CategoryGroup)
+                .where(CategoryGroup.budget_id == budget.id, CategoryGroup.deleted_at.is_(None))
+                .order_by(CategoryGroup.sort_order, CategoryGroup.created_at)
+            )
+        ).scalars()
+    )
+    items = list(
+        (
+            await db.execute(
+                select(LineItem)
+                .where(
+                    LineItem.budget_id == budget.id,
+                    LineItem.deleted_at.is_(None),
+                    LineItem.archived_at.is_(None),
+                )
+                .order_by(LineItem.sort_order, LineItem.created_at)
+            )
+        ).scalars()
+    )
+    group_by_id = {g.id: g for g in groups}
+
+    def find_by_name(allowed_kinds: tuple[str, ...], wanted: str) -> LineItem | None:
+        w = wanted.strip().lower()
+        for li in items:
+            g = group_by_id.get(li.group_id)
+            if g is not None and g.kind in allowed_kinds and li.name.strip().lower() == w:
+                return li
+        return None
+
+    async def ensure(group_kind: str, line_name: str, group_name: str, *, dedicated_group: bool = False) -> LineItem:
+        found = find_by_name((group_kind,), line_name)
+        if found is not None:
+            return found
+        wg = group_name.strip().lower()
+        target_group = next((g for g in groups if g.kind == group_kind and g.name.strip().lower() == wg), None)
+        if target_group is None and not dedicated_group:
+            target_group = next((g for g in groups if g.kind == group_kind), None)
+        if target_group is None:
+            target_group = CategoryGroup(
+                budget_id=budget.id,
+                user_id=budget.user_id,
+                name=group_name,
+                kind=group_kind,
+                sort_order=max((g.sort_order for g in groups), default=-1) + 1,
+            )
+            db.add(target_group)
+            await db.flush()
+            groups.append(target_group)
+            group_by_id[target_group.id] = target_group
+        existing_in_group = [li for li in items if li.group_id == target_group.id]
+        li = LineItem(
+            group_id=target_group.id,
+            budget_id=budget.id,
+            user_id=budget.user_id,
+            name=line_name,
+            planned_cents=0,
+            sort_order=max((x.sort_order for x in existing_in_group), default=-1) + 1,
+        )
+        db.add(li)
+        await db.flush()
+        items.append(li)
+        return li
+
+    if is_transfer:
+        if kind == "income":
+            return await ensure("income", "Transfers In", "Transfers (In)", dedicated_group=True)
+        return await ensure("expense", "Transfers", "Transfers", dedicated_group=True)
+    if kind == "income":
+        for preferred in ("Unassigned Income", "Other Income"):
+            hit = find_by_name(("income",), preferred)
+            if hit is not None:
+                return hit
+        first_income = next(
+            (li for li in items if group_by_id.get(li.group_id) and group_by_id[li.group_id].kind == "income"),
+            None,
+        )
+        if first_income is not None:
+            return first_income
+        return await ensure("income", "Unassigned Income", "Income")
+    return await ensure("expense", "Uncategorized", "Uncategorized", dedicated_group=True)
+
+
+async def remap_splits_to_budget(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    current_splits: list[TransactionSplit],
+    target_budget: Budget,
+    kind: str,
+    is_transfer: bool,
+) -> list[tuple[uuid.UUID, int, str | None]]:
+    """Map existing splits to matching active line items in target_budget, falling back to Uncategorized/Unassigned Income."""
+    allowed_kinds = {"income"} if kind == "income" else {"expense", "savings"}
+    src_ids = {s.line_item_id for s in current_splits}
+    src_snaps = await line_item_snapshots(db, user_id, src_ids)
+
+    target_rows = (
+        await db.execute(
+            select(LineItem.id, LineItem.name, CategoryGroup.name, CategoryGroup.kind)
+            .join(CategoryGroup, CategoryGroup.id == LineItem.group_id)
+            .where(
+                LineItem.budget_id == target_budget.id,
+                LineItem.user_id == user_id,
+                LineItem.deleted_at.is_(None),
+                LineItem.archived_at.is_(None),
+                CategoryGroup.deleted_at.is_(None),
+            )
+            .order_by(CategoryGroup.sort_order, LineItem.sort_order, LineItem.created_at)
+        )
+    ).all()
+
+    by_group_and_name: dict[tuple[str, str], uuid.UUID] = {}
+    by_name: dict[str, uuid.UUID] = {}
+    for lid, li_name, g_name, g_kind in target_rows:
+        if g_kind not in allowed_kinds:
+            continue
+        lk = li_name.strip().lower()
+        gk = g_name.strip().lower()
+        by_group_and_name.setdefault((gk, lk), lid)
+        by_name.setdefault(lk, lid)
+
+    fallback_id: uuid.UUID | None = None
+    remapped: list[tuple[uuid.UUID, int, str | None]] = []
+    for s in current_splits:
+        li_name, g_name = src_snaps.get(
+            s.line_item_id, (s.line_item_name_snapshot, s.category_group_name_snapshot)
+        )
+        lk = (li_name or "").strip().lower()
+        gk = (g_name or "").strip().lower()
+        target_lid: uuid.UUID | None = None
+        if gk and lk:
+            target_lid = by_group_and_name.get((gk, lk))
+        if target_lid is None and lk:
+            target_lid = by_name.get(lk)
+        if target_lid is None:
+            if fallback_id is None:
+                fallback_id = (await _ensure_fallback_line_item(db, target_budget, kind, is_transfer)).id
+            target_lid = fallback_id
+        remapped.append((target_lid, s.amount_cents, s.memo))
+    return remapped

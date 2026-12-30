@@ -60,7 +60,7 @@ class RecurringDesignationTest {
 
     private fun openRoom(context: Context, dbName: String) =
         Room.databaseBuilder(context, TallyZeroDatabase::class.java, dbName)
-            .addMigrations(TallyZeroDatabase.MIGRATION_1_2, TallyZeroDatabase.MIGRATION_2_3)
+            .addMigrations(TallyZeroDatabase.MIGRATION_1_2, TallyZeroDatabase.MIGRATION_2_3, TallyZeroDatabase.MIGRATION_3_4)
             .allowMainThreadQueries()
             .build()
 
@@ -101,7 +101,7 @@ class RecurringDesignationTest {
 
         val db = openRoom(context, dbName)
         try {
-            assertEquals(3, db.openHelper.readableDatabase.version)
+            assertEquals(4, db.openHelper.readableDatabase.version)
             val bill = db.recurringBillDao().getBillById("rb1")
             assertEquals("Club Annual", bill!!.name)
             assertEquals(15000L, bill.amountCents)
@@ -129,7 +129,7 @@ class RecurringDesignationTest {
         raw.close()
         val db = openRoom(context, dbName)
         try {
-            assertEquals(3, db.openHelper.readableDatabase.version)
+            assertEquals(4, db.openHelper.readableDatabase.version)
             val bill = db.recurringBillDao().getBillById("rb1")
             assertEquals("Internet", bill!!.name)
             assertNull(bill.lineItemName)

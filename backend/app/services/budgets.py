@@ -20,6 +20,88 @@ DEFAULT_GROUPS: list[tuple[str, str]] = [
 DEFAULT_RECURRING_GROUP = "Bills"
 
 
+
+MAX_PERIOD_START_OFFSET_DAYS = 31
+
+
+def effective_start_date(year: int, month: int, period_start_date: date | None) -> date:
+    """Return a budget's effective period start date (defaults to YYYY-MM-01)."""
+    return period_start_date if period_start_date is not None else date(year, month, 1)
+
+
+def budget_effective_start(budget: Budget) -> date:
+    return effective_start_date(budget.year, budget.month, budget.period_start_date)
+
+
+async def validate_period_start_date(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    year: int,
+    month: int,
+    period_start_date: date | None,
+    *,
+    exclude_budget_id: uuid.UUID | None = None,
+) -> None:
+    """Ensure period_start_date is within +-31 days of YYYY-MM-01 and preserves strict chronological order."""
+    if period_start_date is not None:
+        anchor = date(year, month, 1)
+        if abs((period_start_date - anchor).days) > MAX_PERIOD_START_OFFSET_DAYS:
+            raise ProblemException(
+                422,
+                f"period_start_date must be within {MAX_PERIOD_START_OFFSET_DAYS} days of {anchor.isoformat()}",
+            )
+    eff = effective_start_date(year, month, period_start_date)
+    stmt = select(Budget).where(Budget.user_id == user_id, Budget.deleted_at.is_(None))
+    if exclude_budget_id is not None:
+        stmt = stmt.where(Budget.id != exclude_budget_id)
+    others = list((await db.execute(stmt)).scalars())
+    for other in others:
+        other_eff = budget_effective_start(other)
+        if other_eff == eff:
+            raise ProblemException(
+                422,
+                f"Start date {eff.isoformat()} conflicts with {other.year:04d}-{other.month:02d}",
+            )
+        if (other.year, other.month) < (year, month) and eff <= other_eff:
+            raise ProblemException(
+                422,
+                f"Start date {eff.isoformat()} must be after {other.year:04d}-{other.month:02d}'s start date ({other_eff.isoformat()})",
+            )
+        if (other.year, other.month) > (year, month) and eff >= other_eff:
+            raise ProblemException(
+                422,
+                f"Start date {eff.isoformat()} must be before {other.year:04d}-{other.month:02d}'s start date ({other_eff.isoformat()})",
+            )
+
+
+def resolve_budget_for_date(budgets: list[Budget], occurred_on: date) -> Budget | None:
+    """Return the live budget whose period covers occurred_on, or None if no budget covers it.
+
+    Each budget starts on effective_start_date(b) and runs until the next calendar month's
+    budget starts (if that next month exists), or through the end of its own calendar month
+    otherwise.
+    """
+    if not budgets:
+        return None
+    ordered = sorted(budgets, key=lambda b: (budget_effective_start(b), b.year, b.month))
+    by_ym = {(b.year, b.month): b for b in ordered}
+    chosen: Budget | None = None
+    for b in ordered:
+        if budget_effective_start(b) <= occurred_on:
+            chosen = b
+        else:
+            break
+    if chosen is None:
+        return None
+    next_ym = (chosen.year + 1, 1) if chosen.month == 12 else (chosen.year, chosen.month + 1)
+    if next_ym in by_ym:
+        # Since chosen is the latest budget with start <= occurred_on, occurred_on < start(next_ym) holds.
+        return chosen
+    if (occurred_on.year, occurred_on.month) <= (chosen.year, chosen.month):
+        return chosen
+    return None
+
+
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -452,6 +534,7 @@ async def build_details(db: AsyncSession, user_id: uuid.UUID, budgets: list[Budg
                 "year": b.year,
                 "month": b.month,
                 "currency_code": b.currency_code,
+                "period_start_date": b.period_start_date,
                 "version": b.version,
                 "created_at": b.created_at,
                 "updated_at": b.updated_at,
@@ -789,7 +872,15 @@ async def populate_due_recurring_bills(db: AsyncSession, budget: Budget) -> int:
     return added
 
 
-async def copy_month(db: AsyncSession, user_id: uuid.UUID, source: Budget, year: int, month: int) -> Budget:
+async def copy_month(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    source: Budget,
+    year: int,
+    month: int,
+    *,
+    period_start_date: date | None = None,
+) -> Budget:
     src_totals = (await actuals_by_budget(db, user_id, [source.id])).get(
         source.id, {"income": 0, "expense": 0, "transfer_in": 0, "transfer_out": 0}
     )
@@ -806,6 +897,7 @@ async def copy_month(db: AsyncSession, user_id: uuid.UUID, source: Budget, year:
         month=month,
         currency_code=source.currency_code,
         starting_checking_balance_cents=src_ending_checking,
+        period_start_date=period_start_date,
     )
     db.add(target)
     await db.flush()

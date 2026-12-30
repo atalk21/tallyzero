@@ -5,7 +5,8 @@ import { Modal } from "./Modal";
 import { MoneyInput } from "./MoneyInput";
 import { LineItemSelect } from "./LineItemSelect";
 import { api } from "../lib/api";
-import { formatCents } from "../lib/money";
+import { formatCents, formatMonthLabel } from "../lib/money";
+import { matchLineItemForTargetBudget } from "../lib/budgetPeriod";
 import { matchMerchantRuleLineItem, rebalanceLastSplit } from "../lib/transactions";
 import type { BudgetDetail, GroupKind, SplitIn, TransactionOut, TxKind } from "../lib/types";
 
@@ -27,6 +28,7 @@ interface TransactionModalProps {
   initialKind?: TxKind;
   onDelete?: (tx: TransactionOut) => Promise<void>;
   onSubmit: (payload: {
+    budget_id?: string;
     kind: TxKind;
     occurred_on: string;
     merchant: string | null;
@@ -51,6 +53,7 @@ export function TransactionModal({
   onSubmit,
 }: TransactionModalProps) {
   const queryClient = useQueryClient();
+  const [targetBudgetId, setTargetBudgetId] = useState<string>(budget.id);
   const [kind, setKind] = useState<TxKind>("expense");
   const [occurredOn, setOccurredOn] = useState("");
   const [merchant, setMerchant] = useState("");
@@ -82,19 +85,40 @@ export function TransactionModal({
     enabled: open,
   });
 
+  const budgetsListQuery = useQuery({
+    queryKey: ["budgets"],
+    queryFn: () => api.listBudgets(),
+    enabled: open && Boolean(editing),
+  });
+
+  const availableBudgets = budgetsListQuery.data ?? [];
+  const movingBudget = Boolean(editing) && targetBudgetId !== budget.id;
+  const targetSummary = useMemo(
+    () => availableBudgets.find((b) => b.id === targetBudgetId) ?? null,
+    [availableBudgets, targetBudgetId]
+  );
+
+  const targetBudgetQuery = useQuery({
+    queryKey: ["budget", targetSummary?.year, targetSummary?.month],
+    queryFn: () => api.getBudget(targetSummary!.year, targetSummary!.month),
+    enabled: open && movingBudget && Boolean(targetSummary),
+  });
+
+  const activeBudget = movingBudget && targetBudgetQuery.data ? targetBudgetQuery.data : budget;
+
   const allowedKinds = useMemo<GroupKind[]>(
     () => (kind === "income" ? ["income"] : ["expense", "savings"]),
     [kind]
   );
 
   const eligibleGroups = useMemo(
-    () => budget.groups.filter((g) => allowedKinds.includes(g.kind)),
-    [budget.groups, allowedKinds]
+    () => activeBudget.groups.filter((g) => allowedKinds.includes(g.kind)),
+    [activeBudget.groups, allowedKinds]
   );
 
   const existingArchivedIds = useMemo(
-    () => new Set(editing?.splits.map((s) => s.line_item_id) ?? []),
-    [editing]
+    () => (movingBudget ? new Set<string>() : new Set(editing?.splits.map((s) => s.line_item_id) ?? [])),
+    [editing, movingBudget]
   );
 
   const eligibleLines = useMemo(
@@ -119,6 +143,7 @@ export function TransactionModal({
     setRuleAutoMatched(false);
     setUserPickedLine(Boolean(editing || initialLineItemId));
     setLastSplitManual(false);
+    setTargetBudgetId(editing?.budget_id ?? budget.id);
     if (editing) {
       setKind(editing.kind);
       setOccurredOn(editing.occurred_on);
@@ -272,6 +297,43 @@ export function TransactionModal({
     });
   };
 
+  // Remap selected line item(s) when moving a transaction to another budget month.
+  const prevActiveBudgetId = useRef<string>(budget.id);
+  useEffect(() => {
+    if (!open || !editing) {
+      prevActiveBudgetId.current = budget.id;
+      return;
+    }
+    if (activeBudget.id === prevActiveBudgetId.current) return;
+    prevActiveBudgetId.current = activeBudget.id;
+
+    // Look up names from editing splits (or original budget) to pre-select matching lines in activeBudget.
+    const findSourceMeta = (lineItemId: string) => {
+      const fromEdit = editing.splits.find((s) => s.line_item_id === lineItemId);
+      if (fromEdit) return { name: fromEdit.line_item_name, groupName: fromEdit.group_name };
+      for (const g of budget.groups) {
+        const li = g.line_items.find((x) => x.id === lineItemId);
+        if (li) return { name: li.name, groupName: g.name };
+      }
+      return { name: null, groupName: null };
+    };
+
+    if (isSplit) {
+      setSplits((prev) =>
+        prev.map((s) => {
+          const meta = findSourceMeta(s.line_item_id);
+          return {
+            ...s,
+            line_item_id: matchLineItemForTargetBudget(meta.name, meta.groupName, activeBudget, kind),
+          };
+        })
+      );
+    } else {
+      const meta = findSourceMeta(singleLineId);
+      setSingleLineId(matchLineItemForTargetBudget(meta.name, meta.groupName, activeBudget, kind));
+    }
+  }, [open, editing, activeBudget, budget, isSplit, kind, singleLineId]);
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -326,9 +388,15 @@ export function TransactionModal({
       }
     }
 
+    if (movingBudget && targetBudgetQuery.isLoading) {
+      setError("Loading target month's budget items…");
+      return;
+    }
+
     setSaving(true);
     try {
       await onSubmit({
+        ...(movingBudget ? { budget_id: targetBudgetId } : {}),
         kind,
         occurred_on: occurredOn,
         merchant: merchant.trim() || null,
@@ -352,6 +420,14 @@ export function TransactionModal({
         }
       }
 
+      if (movingBudget) {
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ["budget"] }),
+          queryClient.invalidateQueries({ queryKey: ["budgets"] }),
+          queryClient.invalidateQueries({ queryKey: ["transactions"] }),
+          queryClient.invalidateQueries({ queryKey: ["reports"] }),
+        ]);
+      }
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save transaction");
@@ -385,6 +461,34 @@ export function TransactionModal({
         {error && (
           <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-sm text-[#B91C1C]">
             {error}
+          </div>
+        )}
+
+        {/* Budget Month (move transaction) */}
+        {editing && availableBudgets.length > 1 && (
+          <div>
+            <label htmlFor="tx-budget-month" className="mb-1 block text-xs font-medium uppercase tracking-wider text-[#64748B]">
+              Budget Month
+            </label>
+            <select
+              id="tx-budget-month"
+              value={targetBudgetId}
+              onChange={(e) => setTargetBudgetId(e.target.value)}
+              className="w-full rounded-lg border border-[#E7E5E4] bg-white px-3 py-2 text-sm text-[#1E293B]"
+            >
+              {availableBudgets.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {formatMonthLabel(b.year, b.month)}
+                  {b.id === budget.id ? " (current)" : ""}
+                </option>
+              ))}
+            </select>
+            {movingBudget && (
+              <p className="mt-1 text-xs text-[#0F766E]">
+                Keeps the real transaction date ({occurredOn}) and bank sync link while moving it into{" "}
+                {targetSummary ? formatMonthLabel(targetSummary.year, targetSummary.month) : "the selected month"}.
+              </p>
+            )}
           </div>
         )}
 

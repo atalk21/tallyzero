@@ -388,8 +388,11 @@ fun CopyBudgetDialog(
     availableSources: List<BudgetEntity>,
     overwrite: Boolean,
     onDismiss: () -> Unit,
-    onSelectSource: (sourceYear: Int, sourceMonth: Int) -> Unit,
+    onSelectSource: (sourceYear: Int, sourceMonth: Int, periodStartDate: String?) -> Unit,
 ) {
+    val defaultStart = String.format(java.util.Locale.US, "%04d-%02d-01", targetMonth.year, targetMonth.month)
+    var periodStartText by remember { mutableStateOf("") }
+    var periodStartError by remember { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -423,10 +426,30 @@ fun CopyBudgetDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
+                    OutlinedTextField(
+                        value = periodStartText,
+                        onValueChange = {
+                            periodStartText = it
+                            periodStartError = null
+                        },
+                        label = { Text("Start date (optional, YYYY-MM-DD)") },
+                        placeholder = { Text(defaultStart) },
+                        singleLine = true,
+                        isError = periodStartError != null,
+                        supportingText = periodStartError?.let { msg -> { Text(msg) } },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     availableSources.take(12).forEach { src ->
                         val label = YearMonthKey(src.year, src.month).displayLabel()
                         OutlinedButton(
-                            onClick = { onSelectSource(src.year, src.month) },
+                            onClick = {
+                                val trimmed = periodStartText.trim()
+                                if (trimmed.isNotEmpty() && !ISO_DATE_REGEX.matches(trimmed)) {
+                                    periodStartError = "Use YYYY-MM-DD format"
+                                } else {
+                                    onSelectSource(src.year, src.month, trimmed.ifEmpty { null })
+                                }
+                            },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(label)
@@ -600,6 +623,84 @@ fun AddItemTransactionDialog(
                 },
             ) {
                 Text("Add")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+private val ISO_DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+private val SHORT_MONTH_NAMES = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+fun formatPeriodStartPill(year: Int, month: Int, periodStartDate: String?): String? {
+    val clean = periodStartDate?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val defaultStart = String.format(java.util.Locale.US, "%04d-%02d-01", year, month)
+    if (clean == defaultStart) return null
+    val parts = clean.split("-")
+    if (parts.size != 3) return null
+    val m = parts[1].toIntOrNull() ?: return null
+    val d = parts[2].toIntOrNull() ?: return null
+    val mon = SHORT_MONTH_NAMES.getOrNull(m - 1) ?: return null
+    return "Starts $mon $d"
+}
+
+@Composable
+fun PeriodStartDateDialog(
+    budget: BudgetEntity,
+    onDismiss: () -> Unit,
+    onSave: (String?) -> Unit,
+) {
+    val defaultStart = String.format(java.util.Locale.US, "%04d-%02d-01", budget.year, budget.month)
+    var dateText by remember { mutableStateOf(budget.periodStartDate.orEmpty()) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("${YearMonthKey(budget.year, budget.month).displayLabel()} Start Date") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Optional. Leave blank to start on the 1st ($defaultStart). New SimpleFIN imports on or after this date route into this month automatically.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = dateText,
+                    onValueChange = {
+                        dateText = it
+                        error = null
+                    },
+                    label = { Text("Start date (YYYY-MM-DD)") },
+                    placeholder = { Text(defaultStart) },
+                    singleLine = true,
+                    isError = error != null,
+                    supportingText = error?.let { msg -> { Text(msg) } },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (!budget.periodStartDate.isNullOrBlank()) {
+                    TextButton(
+                        onClick = { onSave(null) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Reset to 1st of month ($defaultStart)")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val trimmed = dateText.trim()
+                    if (trimmed.isNotEmpty() && !ISO_DATE_REGEX.matches(trimmed)) {
+                        error = "Use YYYY-MM-DD format (for example $defaultStart)"
+                    } else {
+                        onSave(trimmed.ifEmpty { null })
+                    }
+                },
+            ) {
+                Text("Save")
             }
         },
         dismissButton = {

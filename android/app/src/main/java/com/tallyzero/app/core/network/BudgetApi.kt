@@ -2,6 +2,7 @@ package com.tallyzero.app.core.network
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.DELETE
@@ -17,6 +18,7 @@ data class BudgetSummaryDto(
     val year: Int,
     val month: Int,
     @SerialName("currency_code") val currencyCode: String = "USD",
+    @SerialName("period_start_date") val periodStartDate: String? = null,
     val version: Int = 1,
     @SerialName("updated_at") val updatedAt: String = "",
     @SerialName("planned_income_cents") val plannedIncomeCents: Long = 0L,
@@ -80,6 +82,7 @@ data class BudgetDetailDto(
     val year: Int,
     val month: Int,
     @SerialName("currency_code") val currencyCode: String = "USD",
+    @SerialName("period_start_date") val periodStartDate: String? = null,
     val version: Int = 1,
     @SerialName("created_at") val createdAt: String = "",
     @SerialName("updated_at") val updatedAt: String = "",
@@ -109,6 +112,12 @@ data class BudgetCreateRequestDto(
     @SerialName("seed_default_groups") val seedDefaultGroups: Boolean = false,
     @SerialName("apply_recurring_bills") val applyRecurringBills: Boolean = false,
     @SerialName("starting_checking_balance_cents") val startingCheckingBalanceCents: Long = 0L,
+    @SerialName("period_start_date") val periodStartDate: String? = null,
+)
+
+@Serializable
+data class BudgetCopyRequestDto(
+    @SerialName("period_start_date") val periodStartDate: String? = null,
 )
 
 @Serializable
@@ -117,6 +126,8 @@ data class BudgetUpdateRequestDto(
     @SerialName("currency_code") val currencyCode: String? = null,
     @SerialName("starting_checking_balance_cents") val startingCheckingBalanceCents: Long? = null,
 )
+
+
 
 @Serializable
 data class GroupCreateRequestDto(
@@ -193,6 +204,12 @@ interface BudgetApi {
         @Body body: BudgetUpdateRequestDto,
     ): BudgetDetailDto
 
+    @PATCH("api/v1/budgets/{budgetId}")
+    suspend fun updateBudgetPeriodStart(
+        @Path("budgetId") budgetId: String,
+        @Body body: JsonObject,
+    ): BudgetDetailDto
+
     @DELETE("api/v1/budgets/{budgetId}")
     suspend fun deleteBudget(
         @Path("budgetId") budgetId: String,
@@ -209,6 +226,7 @@ interface BudgetApi {
         @Path("srcYear") srcYear: Int,
         @Path("srcMonth") srcMonth: Int,
         @Query("overwrite") overwrite: Boolean = false,
+        @Body body: BudgetCopyRequestDto? = null,
     ): BudgetDetailDto
 
     @POST("api/v1/budgets/{budgetId}/groups")

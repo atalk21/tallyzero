@@ -36,6 +36,7 @@ class TransactionCreate(_Strict):
 
 class TransactionUpdate(_Strict):
     version: int = Field(ge=1)
+    budget_id: uuid.UUID | None = None
     kind: TxKind | None = None
     occurred_on: date | None = None
     merchant: str | None = Field(default=None, max_length=200)

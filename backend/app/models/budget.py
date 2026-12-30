@@ -1,12 +1,13 @@
 """Monthly budgets, category groups, line items and recurring bill templates."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
@@ -55,6 +56,7 @@ class Budget(UUIDPrimaryKeyMixin, SyncMixin, Base):
     starting_checking_balance_cents: Mapped[int] = mapped_column(
         BigInteger, nullable=False, server_default=text("0")
     )
+    period_start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
 
     groups: Mapped[list["CategoryGroup"]] = relationship(
         back_populates="budget",

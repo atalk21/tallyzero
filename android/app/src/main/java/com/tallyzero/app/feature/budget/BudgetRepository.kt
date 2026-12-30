@@ -9,7 +9,11 @@ import com.tallyzero.app.core.db.TransactionEntity
 import com.tallyzero.app.core.db.TransactionSplitEntity
 import com.tallyzero.app.core.network.ApiErrorParser
 import com.tallyzero.app.core.network.BudgetApi
+import com.tallyzero.app.core.network.BudgetCopyRequestDto
 import com.tallyzero.app.core.network.BudgetCreateRequestDto
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import com.tallyzero.app.core.network.BudgetDetailDto
 import com.tallyzero.app.core.network.BudgetUpdateRequestDto
 import com.tallyzero.app.core.network.GroupCreateRequestDto
@@ -159,15 +163,18 @@ class BudgetRepository(
         sourceYear: Int,
         sourceMonth: Int,
         overwrite: Boolean,
+        periodStartDate: String? = null,
     ): RepoResult<BudgetEntity> {
         return try {
             val existing = budgetDao.getLiveBudgetForMonth(targetYear, targetMonth)
+            val cleanStart = periodStartDate?.trim()?.ifBlank { null }
             val detail = budgetApi.copyBudget(
                 year = targetYear,
                 month = targetMonth,
                 srcYear = sourceYear,
                 srcMonth = sourceMonth,
                 overwrite = overwrite,
+                body = cleanStart?.let { BudgetCopyRequestDto(periodStartDate = it) },
             )
             if (existing != null && existing.id != detail.id) {
                 budgetDao.markBudgetDeleted(existing.id, Instant.now().toString())
@@ -221,6 +228,49 @@ class BudgetRepository(
         } catch (e: Exception) {
             budgetDao.upsertBudget(budget)
             RepoResult.Error(e.message ?: "Failed to update starting balance")
+        }
+    }
+
+    suspend fun updatePeriodStartDate(
+        budget: BudgetEntity,
+        periodStartDate: String?,
+    ): RepoResult<BudgetEntity> {
+        val latest = budgetDao.getBudgetById(budget.id) ?: budget
+        val cleanDate = periodStartDate?.trim()?.ifBlank { null }
+        val now = Instant.now().toString()
+        val optimistic = latest.copy(
+            periodStartDate = cleanDate,
+            updatedAt = now,
+        )
+        budgetDao.upsertBudget(optimistic)
+
+        val requestBody = buildJsonObject {
+            put("version", JsonPrimitive(latest.version))
+            put("period_start_date", cleanDate?.let { JsonPrimitive(it) } ?: JsonNull)
+        }
+        return try {
+            val detail = budgetApi.updateBudgetPeriodStart(latest.id, requestBody)
+            persistBudgetDetail(detail)
+            RepoResult.Success(SyncMappers.budgetFromDetail(detail))
+        } catch (_: IOException) {
+            syncEngine.enqueueMutation(
+                entityType = "budget",
+                entityId = latest.id,
+                operation = "UPDATE",
+                endpoint = "api/v1/budgets/${latest.id}",
+                httpMethod = "PATCH",
+                payloadJson = requestBody.toString(),
+                baseVersion = latest.version,
+                baseUpdatedAt = latest.updatedAt,
+            )
+            RepoResult.Success(optimistic, queuedOffline = true)
+        } catch (e: HttpException) {
+            budgetDao.upsertBudget(latest)
+            if (isVersionConflict(e.code())) refreshVersionsFromServer()
+            RepoResult.Error(parseHttpError(e))
+        } catch (e: Exception) {
+            budgetDao.upsertBudget(latest)
+            RepoResult.Error(e.message ?: "Failed to update budget start date")
         }
     }
 

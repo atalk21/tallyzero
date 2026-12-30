@@ -21,7 +21,7 @@ import kotlinx.coroutines.withContext
         SyncStateEntity::class,
         PendingMutationEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class TallyZeroDatabase : RoomDatabase() {
@@ -87,13 +87,23 @@ abstract class TallyZeroDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v1.3.0: budgets.period_start_date (optional custom YYYY-MM-DD budget period start date).
+         * Existing cached rows keep all their data and get NULL (defaults to YYYY-MM-01).
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE budgets ADD COLUMN period_start_date TEXT DEFAULT NULL")
+            }
+        }
+
         fun create(context: Context): TallyZeroDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 TallyZeroDatabase::class.java,
                 DB_NAME,
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .fallbackToDestructiveMigration()
                 .build()
     }

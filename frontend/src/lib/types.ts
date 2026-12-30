@@ -87,6 +87,7 @@ export interface BudgetSummary {
   year: number;
   month: number;
   currency_code: string;
+  period_start_date?: string | null;
   version: number;
   updated_at: string;
   planned_income_cents: number;

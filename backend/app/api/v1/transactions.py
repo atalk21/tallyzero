@@ -519,7 +519,9 @@ async def import_csv_commit(
 
     rows_by_ym: dict[tuple[int, int], list[tuple[int, object]]] = {}
     for idx, r in enumerate(body.rows):
-        rows_by_ym.setdefault((r.occurred_on.year, r.occurred_on.month), []).append((idx, r))
+        matched_b = bsvc.resolve_budget_for_date(existing_budgets_list, r.occurred_on)
+        ym_key = (matched_b.year, matched_b.month) if matched_b is not None else (r.occurred_on.year, r.occurred_on.month)
+        rows_by_ym.setdefault(ym_key, []).append((idx, r))
 
     created = []
     skipped = 0
@@ -722,35 +724,50 @@ async def update_transaction(
     transfer = body.is_transfer if ("is_transfer" in fields and body.is_transfer is not None) else bool(tx.is_transfer)
     tsvc.check_refund_not_transfer(kind, transfer)
 
+    target_budget_id = body.budget_id if ("budget_id" in fields and body.budget_id is not None) else tx.budget_id
+    moving_budget = target_budget_id != tx.budget_id
+    target_budget = await tsvc.budget_for_user(db, user.id, target_budget_id) if moving_budget else None
+
     if "splits" in fields and body.splits is not None:
         new_splits = [(s.line_item_id, s.amount_cents, s.memo) for s in body.splits]
     else:
-        current = (
-            await db.execute(
-                select(TransactionSplit)
-                .where(TransactionSplit.transaction_id == tx.id)
-                .order_by(TransactionSplit.created_at, TransactionSplit.id)
-            )
-        ).scalars()
-        new_splits = [(s.line_item_id, s.amount_cents, s.memo) for s in current]
+        current = list(
+            (
+                await db.execute(
+                    select(TransactionSplit)
+                    .where(TransactionSplit.transaction_id == tx.id)
+                    .order_by(TransactionSplit.created_at, TransactionSplit.id)
+                )
+            ).scalars()
+        )
+        if moving_budget and target_budget is not None:
+            new_splits = await tsvc.remap_splits_to_budget(db, user.id, current, target_budget, kind, transfer)
+        else:
+            new_splits = [(s.line_item_id, s.amount_cents, s.memo) for s in current]
 
-    existing_split_lids = set(
-        (
-            await db.execute(
-                select(TransactionSplit.line_item_id).where(TransactionSplit.transaction_id == tx.id)
-            )
-        ).scalars()
+    existing_split_lids = (
+        set()
+        if moving_budget
+        else set(
+            (
+                await db.execute(
+                    select(TransactionSplit.line_item_id).where(TransactionSplit.transaction_id == tx.id)
+                )
+            ).scalars()
+        )
     )
     await tsvc.validate_splits(
         db,
         user.id,
-        tx.budget_id,
+        target_budget_id,
         kind,
         total,
         [(lid, amt) for lid, amt, _ in new_splits],
         allow_archived_ids=existing_split_lids,
     )
 
+    if moving_budget:
+        tx.budget_id = target_budget_id
     tx.kind = kind
     tx.total_cents = total
     if "occurred_on" in fields and body.occurred_on is not None:
@@ -762,7 +779,7 @@ async def update_transaction(
     for f in ("merchant", "memo"):
         if f in fields:
             setattr(tx, f, getattr(body, f))
-    if "splits" in fields and body.splits is not None:
+    if ("splits" in fields and body.splits is not None) or moving_budget:
         await tsvc.replace_splits(db, tx, new_splits)
     tx.version += 1
     await db.flush()

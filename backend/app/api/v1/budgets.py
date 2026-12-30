@@ -12,6 +12,7 @@ from app.core.database import get_db
 from app.core.problems import ProblemException
 from app.models import Budget, CategoryGroup, LineItem, Transaction, TransactionSplit, User
 from app.schemas.budget import (
+    BudgetCopyRequest,
     BudgetCreate,
     BudgetDetail,
     BudgetSummary,
@@ -77,6 +78,7 @@ async def create_budget(
     await svc.lock_account_writes(db, user.id)
     if await _month_taken(db, user.id, body.year, body.month):
         raise ProblemException(409, "A budget for this month already exists")
+    await svc.validate_period_start_date(db, user.id, body.year, body.month, body.period_start_date)
     await svc.ensure_id_available(db, Budget, body.id)
     budget = Budget(
         user_id=user.id,
@@ -84,6 +86,7 @@ async def create_budget(
         month=body.month,
         currency_code=body.currency_code,
         starting_checking_balance_cents=body.starting_checking_balance_cents,
+        period_start_date=body.period_start_date,
     )
     if body.id is not None:
         budget.id = body.id
@@ -125,6 +128,11 @@ async def update_budget(
         budget.currency_code = body.currency_code
     if "starting_checking_balance_cents" in fields and body.starting_checking_balance_cents is not None:
         budget.starting_checking_balance_cents = body.starting_checking_balance_cents
+    if "period_start_date" in fields:
+        await svc.validate_period_start_date(
+            db, user.id, budget.year, budget.month, body.period_start_date, exclude_budget_id=budget.id
+        )
+        budget.period_start_date = body.period_start_date
     budget.version += 1
     await db.flush()
     await db.refresh(budget)
@@ -179,6 +187,7 @@ async def copy_budget(
         description="Replace an existing target month: its budget, groups, line items and tracked "
         "transactions are soft-deleted before the source month is copied in.",
     ),
+    body: BudgetCopyRequest | None = None,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
@@ -201,7 +210,11 @@ async def copy_budget(
         # the month before the fresh copy is inserted in this same transaction.
         await svc.soft_delete_budget_cascade(db, existing)
         await db.flush()
-    target = await svc.copy_month(db, user.id, source, year, month)
+    period_start_date = body.period_start_date if body is not None else None
+    await svc.validate_period_start_date(
+        db, user.id, year, month, period_start_date, exclude_budget_id=existing.id if existing is not None else None
+    )
+    target = await svc.copy_month(db, user.id, source, year, month, period_start_date=period_start_date)
     await db.refresh(target)
     detail = await svc.build_detail(db, user.id, target)
     await db.commit()

@@ -265,7 +265,13 @@ async def _run_auto_sync_for_user(
     rows = [r for r in sf.transaction_rows(user_id, account["_raw"], include_pending=True) if not r["error"]]
     account_id = conn.selected_account_id
     tracker = pend.SyncTracker()
-    budgets: dict[tuple[int, int], Budget | None] = {}
+    user_budgets = list(
+        (
+            await db.execute(
+                select(Budget).where(Budget.user_id == user_id, Budget.deleted_at.is_(None))
+            )
+        ).scalars()
+    )
     defaults: dict[uuid.UUID, tuple[LineItem, LineItem]] = {}
     transfer_lines: dict[tuple[uuid.UUID, str], LineItem] = {}
     rules_cache = await msvc.list_rules(db, user_id)
@@ -319,18 +325,10 @@ async def _run_auto_sync_for_user(
                 tracker.claimed_pending_ids.add(match.id)
                 updated_pending += 1
                 continue
-        key = (r["occurred_on"].year, r["occurred_on"].month)
-        if key not in budgets:
-            budgets[key] = await db.scalar(
-                select(Budget).where(
-                    Budget.user_id == user_id, Budget.year == key[0], Budget.month == key[1],
-                    Budget.deleted_at.is_(None),
-                )
-            )
-        budget = budgets[key]
+        budget = bsvc.resolve_budget_for_date(user_budgets, r["occurred_on"])
         if budget is None:
             skipped_nobudget += 1
-            missing_months.add(f"{key[0]}-{key[1]:02d}")
+            missing_months.add(f"{r['occurred_on'].year}-{r['occurred_on'].month:02d}")
             continue
         is_transfer = bool(r.get("is_transfer", False))
         if is_transfer:

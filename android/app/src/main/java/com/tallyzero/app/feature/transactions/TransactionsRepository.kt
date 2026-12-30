@@ -2,6 +2,7 @@ package com.tallyzero.app.feature.transactions
 
 import androidx.room.withTransaction
 import com.tallyzero.app.core.config.YearMonthKey
+import com.tallyzero.app.core.db.BudgetEntity
 import com.tallyzero.app.core.db.MerchantRuleEntity
 import com.tallyzero.app.core.db.TallyZeroDatabase
 import com.tallyzero.app.core.db.TransactionEntity
@@ -82,6 +83,8 @@ class TransactionsRepository(
     private val budgetDao = db.budgetDao()
     private val transactionDao = db.transactionDao()
     private val merchantRuleDao = db.merchantRuleDao()
+
+    fun observeLiveBudgets(): Flow<List<BudgetEntity>> = budgetDao.observeLiveBudgets()
 
     fun observeMerchantRules(): Flow<List<MerchantRuleEntity>> =
         merchantRuleDao.observeAll()
@@ -361,25 +364,28 @@ class TransactionsRepository(
         isTransfer: Boolean,
         isPending: Boolean,
         splits: List<SplitDraft>,
+        targetBudgetId: String = existing.transaction.budgetId,
     ): RepoResult<TransactionEntity> {
         when (val validation = SplitValidator.validate(totalCents, splits)) {
             is SplitValidationResult.Invalid -> return RepoResult.Error(validation.reason)
             SplitValidationResult.Valid -> Unit
         }
-        SplitValidator.validateKind(kind, isTransfer, splits, groupKindByLineItemId(existing.transaction.budgetId))?.let {
+        SplitValidator.validateKind(kind, isTransfer, splits, groupKindByLineItemId(targetBudgetId))?.let {
             return RepoResult.Error(it)
         }
 
         val now = Instant.now().toString()
         val prevTx = existing.transaction
         val prevSplits = existing.splits
+        val movingBudget = targetBudgetId != prevTx.budgetId
         val cleanMerchant = merchant?.trim()?.ifBlank { null }
         val cleanMemo = memo?.trim()?.ifBlank { null }
 
-        val groupsById = budgetDao.getGroupsForBudget(prevTx.budgetId).associateBy { it.id }
-        val itemsById = budgetDao.getLineItemsForBudget(prevTx.budgetId).associateBy { it.id }
+        val groupsById = budgetDao.getGroupsForBudget(targetBudgetId).associateBy { it.id }
+        val itemsById = budgetDao.getLineItemsForBudget(targetBudgetId).associateBy { it.id }
 
         val optimisticTx = prevTx.copy(
+            budgetId = targetBudgetId,
             kind = kind,
             occurredOn = occurredOn.trim(),
             merchant = cleanMerchant,
@@ -406,6 +412,7 @@ class TransactionsRepository(
 
         val request = TransactionUpdateRequestDto(
             version = prevTx.version,
+            budgetId = if (movingBudget) targetBudgetId else null,
             kind = kind,
             occurredOn = occurredOn.trim(),
             merchant = cleanMerchant,
@@ -441,6 +448,9 @@ class TransactionsRepository(
             RepoResult.Success(optimisticTx, queuedOffline = true)
         } catch (e: HttpException) {
             transactionDao.upsertTransactionWithSplits(prevTx, prevSplits)
+            if (e.code() == 409 || e.code() == 412) {
+                runCatching { syncEngine.syncNow() }
+            }
             RepoResult.Error(parseHttpError(e))
         } catch (e: Exception) {
             transactionDao.upsertTransactionWithSplits(prevTx, prevSplits)
