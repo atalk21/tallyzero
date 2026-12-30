@@ -226,7 +226,7 @@ interface BudgetApi {
         @Path("srcYear") srcYear: Int,
         @Path("srcMonth") srcMonth: Int,
         @Query("overwrite") overwrite: Boolean = false,
-        @Body body: BudgetCopyRequestDto? = null,
+        @Body body: BudgetCopyRequestDto = BudgetCopyRequestDto(),
     ): BudgetDetailDto
 
     @POST("api/v1/budgets/{budgetId}/groups")

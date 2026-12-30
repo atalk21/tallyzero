@@ -174,7 +174,7 @@ class BudgetRepository(
                 srcYear = sourceYear,
                 srcMonth = sourceMonth,
                 overwrite = overwrite,
-                body = cleanStart?.let { BudgetCopyRequestDto(periodStartDate = it) },
+                body = BudgetCopyRequestDto(periodStartDate = cleanStart),
             )
             if (existing != null && existing.id != detail.id) {
                 budgetDao.markBudgetDeleted(existing.id, Instant.now().toString())

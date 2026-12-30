@@ -317,4 +317,33 @@ class BudgetPeriodAndMoveTxTest {
             TimeZone.setDefault(originalTz)
         }
     }
+
+    @Test
+    fun copyBudget_withNullPeriodStartDate_sendsNonNullJsonBody() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(201).setBody(
+                """
+                {
+                  "id":"b-feb","year":2027,"month":2,"currency_code":"USD",
+                  "period_start_date":null,"version":1,
+                  "created_at":"2027-01-30T00:00:00Z","updated_at":"2027-01-30T00:00:00Z",
+                  "groups":[]
+                }
+                """.trimIndent()
+            )
+        )
+        val res = budgetRepository.copyBudget(
+            targetYear = 2027,
+            targetMonth = 2,
+            sourceYear = 2027,
+            sourceMonth = 1,
+            overwrite = false,
+            periodStartDate = null,
+        )
+        assertTrue("Expected Success, got $res", res is RepoResult.Success)
+        val req = server.takeRequest()
+        assertEquals("/api/v1/budgets/2027/2/copy-from/2027/1?overwrite=false", req.path)
+        assertEquals("{}", req.body.readUtf8())
+        assertNull(db.budgetDao().getBudgetById("b-feb")?.periodStartDate)
+    }
 }
