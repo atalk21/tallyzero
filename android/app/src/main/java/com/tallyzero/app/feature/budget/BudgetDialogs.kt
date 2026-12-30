@@ -10,7 +10,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -38,6 +46,9 @@ import com.tallyzero.app.core.db.LineItemEntity
 import androidx.compose.runtime.mutableLongStateOf
 import com.tallyzero.app.core.model.MoneyFormat
 import com.tallyzero.app.core.ui.MoneyTextField
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
 
 @Composable
 fun StartingBalanceDialog(
@@ -393,6 +404,21 @@ fun CopyBudgetDialog(
     val defaultStart = String.format(java.util.Locale.US, "%04d-%02d-01", targetMonth.year, targetMonth.month)
     var periodStartText by remember { mutableStateOf("") }
     var periodStartError by remember { mutableStateOf<String?>(null) }
+    var showCalendarPicker by remember { mutableStateOf(false) }
+
+    if (showCalendarPicker) {
+        PeriodStartCalendarDialog(
+            initialIsoDate = periodStartText,
+            fallbackYear = targetMonth.year,
+            fallbackMonth = targetMonth.month,
+            onDismiss = { showCalendarPicker = false },
+            onSelectIsoDate = { picked ->
+                periodStartText = picked
+                periodStartError = null
+                showCalendarPicker = false
+            },
+        )
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -437,6 +463,14 @@ fun CopyBudgetDialog(
                         singleLine = true,
                         isError = periodStartError != null,
                         supportingText = periodStartError?.let { msg -> { Text(msg) } },
+                        trailingIcon = {
+                            IconButton(onClick = { showCalendarPicker = true }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.CalendarMonth,
+                                    contentDescription = "Pick start date from calendar",
+                                )
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     availableSources.take(12).forEach { src ->
@@ -634,6 +668,63 @@ fun AddItemTransactionDialog(
 private val ISO_DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
 private val SHORT_MONTH_NAMES = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
+/**
+ * Convert an ISO date string (or fallback YYYY-MM-01) to UTC midnight epoch millis for Material 3 DatePicker.
+ * Material 3 DatePicker operates strictly in UTC midnight millis, so using ZoneOffset.UTC prevents
+ * off-by-one-day shifts in negative-offset timezones such as America/Denver.
+ */
+fun isoDateToUtcPickerMillis(isoDate: String?, fallbackYear: Int, fallbackMonth: Int): Long {
+    val parsed = isoDate?.trim()?.takeIf { it.isNotEmpty() }?.let {
+        runCatching { LocalDate.parse(it) }.getOrNull()
+    }
+    val date = parsed ?: LocalDate.of(fallbackYear, fallbackMonth, 1)
+    return date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+}
+
+/** Convert Material 3 DatePicker UTC midnight epoch millis back to an ISO YYYY-MM-DD date string. */
+fun utcPickerMillisToIsoDate(millis: Long): String =
+    Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate().toString()
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PeriodStartCalendarDialog(
+    initialIsoDate: String?,
+    fallbackYear: Int,
+    fallbackMonth: Int,
+    onDismiss: () -> Unit,
+    onSelectIsoDate: (String) -> Unit,
+) {
+    val pickerState = rememberDatePickerState(
+        initialSelectedDateMillis = isoDateToUtcPickerMillis(
+            isoDate = initialIsoDate,
+            fallbackYear = fallbackYear,
+            fallbackMonth = fallbackMonth,
+        )
+    )
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val millis = pickerState.selectedDateMillis
+                    if (millis != null) {
+                        onSelectIsoDate(utcPickerMillisToIsoDate(millis))
+                    } else {
+                        onDismiss()
+                    }
+                },
+            ) {
+                Text("OK")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    ) {
+        DatePicker(state = pickerState)
+    }
+}
+
 fun formatPeriodStartPill(year: Int, month: Int, periodStartDate: String?): String? {
     val clean = periodStartDate?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val defaultStart = String.format(java.util.Locale.US, "%04d-%02d-01", year, month)
@@ -655,6 +746,21 @@ fun PeriodStartDateDialog(
     val defaultStart = String.format(java.util.Locale.US, "%04d-%02d-01", budget.year, budget.month)
     var dateText by remember { mutableStateOf(budget.periodStartDate.orEmpty()) }
     var error by remember { mutableStateOf<String?>(null) }
+    var showCalendarPicker by remember { mutableStateOf(false) }
+
+    if (showCalendarPicker) {
+        PeriodStartCalendarDialog(
+            initialIsoDate = dateText,
+            fallbackYear = budget.year,
+            fallbackMonth = budget.month,
+            onDismiss = { showCalendarPicker = false },
+            onSelectIsoDate = { picked ->
+                dateText = picked
+                error = null
+                showCalendarPicker = false
+            },
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -677,6 +783,14 @@ fun PeriodStartDateDialog(
                     singleLine = true,
                     isError = error != null,
                     supportingText = error?.let { msg -> { Text(msg) } },
+                    trailingIcon = {
+                        IconButton(onClick = { showCalendarPicker = true }) {
+                            Icon(
+                                imageVector = Icons.Outlined.CalendarMonth,
+                                contentDescription = "Pick start date from calendar",
+                            )
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (!budget.periodStartDate.isNullOrBlank()) {

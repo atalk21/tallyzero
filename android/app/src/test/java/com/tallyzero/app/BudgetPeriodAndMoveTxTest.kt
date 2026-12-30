@@ -20,6 +20,9 @@ import com.tallyzero.app.feature.budget.BudgetCalculations
 import com.tallyzero.app.feature.budget.BudgetRepository
 import com.tallyzero.app.feature.budget.RepoResult
 import com.tallyzero.app.feature.budget.formatPeriodStartPill
+import com.tallyzero.app.feature.budget.isoDateToUtcPickerMillis
+import com.tallyzero.app.feature.budget.utcPickerMillisToIsoDate
+import java.util.TimeZone
 import com.tallyzero.app.feature.transactions.SplitDraft
 import com.tallyzero.app.feature.transactions.TransactionsRepository
 import kotlinx.coroutines.flow.first
@@ -291,5 +294,27 @@ class BudgetPeriodAndMoveTxTest {
         )
         assertEquals(100_000L, computedDec.checkingBalanceCents)
         assertEquals(-4_500L, computedJan.checkingBalanceCents)
+    }
+
+    @Test
+    fun datePickerUtcRoundTrip_noOffByOneInNegativeTimezone() {
+        val originalTz = TimeZone.getDefault()
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Denver"))
+
+            val dec30Millis = isoDateToUtcPickerMillis("2026-12-30", 2027, 1)
+            assertEquals("2026-12-30", utcPickerMillisToIsoDate(dec30Millis))
+
+            val jan1Fallback = isoDateToUtcPickerMillis(null, 2027, 1)
+            assertEquals("2027-01-01", utcPickerMillisToIsoDate(jan1Fallback))
+
+            val blankFallback = isoDateToUtcPickerMillis("  ", 2027, 1)
+            assertEquals("2027-01-01", utcPickerMillisToIsoDate(blankFallback))
+
+            val invalidFallback = isoDateToUtcPickerMillis("not-a-date", 2026, 12)
+            assertEquals("2026-12-01", utcPickerMillisToIsoDate(invalidFallback))
+        } finally {
+            TimeZone.setDefault(originalTz)
+        }
     }
 }

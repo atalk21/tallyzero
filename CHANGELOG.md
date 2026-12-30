@@ -3,8 +3,8 @@
 All notable changes to TallyZero are documented in this file.
 
 ## [1.3.0] - 2026-12-29
-### Server, Web & Android (`versionCode 112`, DB migration `0012`, Room `v3 → v4`)
-- Add optional per-month **Budget start date** (`budgets.period_start_date`, defaulting to the 1st of the month) across backend, web, and Android so budgets starting on an early paycheck (e.g. Dec 30 for January) route new SimpleFIN and multi-month CSV imports automatically while keeping standard calendar-month budgets unchanged.
+### Server, Web & Android (`versionCode 113`, DB migration `0012`, Room `v3 → v4`)
+- Add optional per-month **Budget start date** (`budgets.period_start_date`, defaulting to the 1st of the month) across backend, web, and Android (with a UTC-safe Material 3 calendar date picker on both Budget Start Date and Copy Month dialogs) so budgets starting on an early paycheck (e.g. Dec 30 for January) route new SimpleFIN and multi-month CSV imports automatically while keeping standard calendar-month budgets unchanged.
 - Add **Move transaction to another budget month** (`budget_id` on `PATCH /api/v1/transactions/{id}`, plus Budget Month pickers in Web `TransactionModal` and Android `TransactionEditorDialog`), preserving the real transaction date and SimpleFIN sync link (including pending-to-posted matching in place) and automatically mapping splits to matching line items in the target month.
 - Note custom budget start dates in AI-context exports, and automatically trigger a sync pull on `409`/`412` transaction update conflicts on Android.
 
