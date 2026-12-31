@@ -19,6 +19,7 @@ import http.cookiejar
 import ipaddress
 import json
 import socket
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -90,7 +91,66 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _opener = urllib.request.build_opener(_NoRedirect)
 
 MAX_REDIRECTS = 5
+# Polite waits before re-requesting after a 307 "Response not ready yet" bounce (hop 1..5).
+NOT_READY_DELAYS = (3.0, 4.0, 5.0, 5.0, 5.0)
+RETRY_AFTER_MIN_SECONDS = 1.0
+RETRY_AFTER_MAX_SECONDS = 15.0
+_sleep = time.sleep  # monkeypatchable in tests
 _REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+
+
+def _redirect_delay(status: int, body: bytes, headers: Any, hop_index: int) -> float:
+    """Seconds to wait before following a same-origin redirect (0 = no wait).
+
+    A numeric Retry-After wins (clamped to 1..15 s). Otherwise a 307, or any redirect whose
+    body says "Response not ready yet", waits a progressive 3/4/5/5/5 s so polling SimpleFIN
+    while it refreshes bank data does not burn the daily request quota.
+    """
+    retry_after = headers.get("Retry-After") if headers is not None else None
+    if retry_after is not None:
+        try:
+            seconds = float(str(retry_after).strip())
+        except ValueError:
+            seconds = None
+        if seconds is not None and seconds == seconds and seconds not in (float("inf"), float("-inf")):
+            return min(max(seconds, RETRY_AFTER_MIN_SECONDS), RETRY_AFTER_MAX_SECONDS)
+    text = body.decode("utf-8", errors="replace").lower() if body else ""
+    if status == 307 or "response not ready yet" in text:
+        return NOT_READY_DELAYS[min(max(hop_index, 0), len(NOT_READY_DELAYS) - 1)]
+    return 0.0
+
+
+def _body_messages(body: bytes) -> list[str]:
+    """Short messages from a SimpleFIN error body (JSON errors/errlist/x-api-message, or plain text)."""
+    text = body.decode("utf-8", errors="replace").strip() if body else ""
+    if not text:
+        return []
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return [text]
+    if not isinstance(data, dict):
+        return [text] if isinstance(data, str) else []
+    out: list[str] = []
+    for key in ("x-api-message", "errors", "errlist"):
+        value = data.get(key)
+        items = value if isinstance(value, list) else [value] if value else []
+        for item in items:
+            msg = item.get("msg") or item.get("code") if isinstance(item, dict) else item
+            if msg is not None and str(msg).strip():
+                out.append(str(msg).strip())
+    return out
+
+
+def _body_snippet(body: bytes, limit: int = 160) -> str:
+    snippet = " ".join(" ".join(_body_messages(body)).split())
+    return snippet[:limit].strip()
+
+
+def _says_not_ready(body: bytes) -> bool:
+    return any("response not ready" in m.lower() for m in _body_messages(body)) or (
+        b"response not ready" in (body or b"").lower()
+    )
 
 
 def _is_same_origin_https(original_url: str, target_url: str) -> bool:
@@ -149,6 +209,9 @@ def _http_request(url: str, *, method: str, headers: dict[str, str], timeout: fl
         if not _is_same_origin_https(original_url, next_url):
             return status, body
         redirects += 1
+        delay = _redirect_delay(status, body, resp_headers, redirects - 1)
+        if delay > 0:
+            _sleep(delay)
         if status in (301, 302, 303) and current_method not in ("GET", "HEAD"):
             current_method = "GET"
             data = None
@@ -249,7 +312,12 @@ async def fetch_accounts(
             409, "SimpleFIN access was revoked or is invalid. Disconnect and reconnect with a new setup token."
         )
     if status == 402:
-        raise ProblemException(402, "SimpleFIN Bridge reports that payment is required")
+        snippet = _body_snippet(body)
+        if snippet:
+            raise ProblemException(402, f"SimpleFIN Bridge returned HTTP 402: {snippet}")
+        raise ProblemException(402, "SimpleFIN Bridge reports payment required or rate limit reached (HTTP 402)")
+    if status == 307 and _says_not_ready(body):
+        raise ProblemException(502, "SimpleFIN is still refreshing your bank data — try again in a minute")
     if status != 200:
         raise ProblemException(502, f"SimpleFIN request failed (HTTP {status})")
     try:

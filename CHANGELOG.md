@@ -2,6 +2,13 @@
 
 All notable changes to TallyZero are documented in this file.
 
+## [1.3.3] - 2026-12-31
+### Server (server-only fix)
+- Wait politely while SimpleFIN refreshes bank data. When SimpleFIN answers a same-origin `307` (body `x-api-message: ["Response not ready yet."]`), TallyZero now waits before re-requesting: a numeric `Retry-After` header is honored (clamped to 1–15 seconds); otherwise it waits 3, 4, 5, 5, then 5 seconds. The limit stays at 5 redirects (at most 6 requests per sync attempt), so quick retries no longer use up SimpleFIN's daily request quota.
+- Clearer errors: if SimpleFIN is still not ready after those retries, the sync reports `SimpleFIN is still refreshing your bank data — try again in a minute` instead of `SimpleFIN request failed (HTTP 307)`. An `HTTP 402` now includes a short single-line snippet of SimpleFIN's own message (plain text or JSON `errors`/`x-api-message`), or says `SimpleFIN Bridge reports payment required or rate limit reached (HTTP 402)` when the body is empty.
+- Checked the auto-sync cooldown: a failed automatic sync (including `402`/`307`) already records `last_synced_at`, so session and background auto-syncs wait for their cooldown or interval before contacting SimpleFIN again. No change was needed there.
+- Add tests for the progressive delays, `Retry-After` parsing and clamping, refused redirects not waiting, and the `402`/`307` messages.
+
 ## [1.3.2] - 2026-12-31
 ### Server (server-only fix)
 - Fix SimpleFIN sync failing with `SimpleFIN request failed (HTTP 307)` when SimpleFIN Bridge answers with a same-origin redirect (for example `307 Location: /simplefin/accounts`). SimpleFIN requests now follow up to 5 same-origin `https://` redirects (`301`/`302`/`303`/`307`/`308`) using a per-request cookie jar, so a session cookie set on the redirect is sent on the follow-up request.

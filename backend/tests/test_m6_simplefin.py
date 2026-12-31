@@ -12,6 +12,7 @@ from app.core.config import get_settings
 from app.core.security import decrypt_totp_secret
 from app.models import SimplefinConnection
 from app.rotate_keys import rotate_all_totp_secrets
+from app.core.problems import ProblemException
 from app.services import simplefin as sf
 
 API = "/api/v1"
@@ -585,7 +586,7 @@ def trust_test_cert(tmp_path_factory, monkeypatch):
 AUTH = {"Authorization": "Basic dXNlcjpwYXNz"}
 
 
-async def test_follows_same_origin_307_with_cookie_and_auth(trust_test_cert):
+async def test_follows_same_origin_307_with_cookie_and_auth(trust_test_cert, recorded_sleeps):
     cert, key = trust_test_cert
     with _RedirectBridge(cert, key, "same_origin") as bridge:
         status, body = await sf.http_request(bridge.url, method="GET", headers=AUTH, timeout=10)
@@ -599,7 +600,7 @@ async def test_follows_same_origin_307_with_cookie_and_auth(trust_test_cert):
     assert "s=abc123" in (second[2].get("cookie") or "")
 
 
-async def test_refuses_cross_origin_307(trust_test_cert):
+async def test_refuses_cross_origin_307(trust_test_cert, recorded_sleeps):
     cert, key = trust_test_cert
     with _RedirectBridge(cert, key, "cross_origin") as bridge:
         status, _ = await sf.http_request(bridge.url, method="GET", headers=AUTH, timeout=10)
@@ -607,7 +608,7 @@ async def test_refuses_cross_origin_307(trust_test_cert):
     assert len(bridge.requests) == 1
 
 
-async def test_refuses_https_to_http_downgrade_307(trust_test_cert):
+async def test_refuses_https_to_http_downgrade_307(trust_test_cert, recorded_sleeps):
     cert, key = trust_test_cert
     with _RedirectBridge(cert, key, "downgrade") as bridge:
         status, _ = await sf.http_request(bridge.url, method="GET", headers=AUTH, timeout=10)
@@ -615,7 +616,7 @@ async def test_refuses_https_to_http_downgrade_307(trust_test_cert):
     assert len(bridge.requests) == 1
 
 
-async def test_refuses_same_host_different_port_307(trust_test_cert):
+async def test_refuses_same_host_different_port_307(trust_test_cert, recorded_sleeps):
     cert, key = trust_test_cert
     with _RedirectBridge(cert, key, "other_port") as bridge:
         status, _ = await sf.http_request(bridge.url, method="GET", headers=AUTH, timeout=10)
@@ -623,7 +624,7 @@ async def test_refuses_same_host_different_port_307(trust_test_cert):
     assert len(bridge.requests) == 1
 
 
-async def test_redirect_loop_capped_at_max_redirects(trust_test_cert):
+async def test_redirect_loop_capped_at_max_redirects(trust_test_cert, recorded_sleeps):
     cert, key = trust_test_cert
     with _RedirectBridge(cert, key, "loop") as bridge:
         status, _ = await sf.http_request(bridge.url, method="GET", headers=AUTH, timeout=10)
@@ -631,7 +632,7 @@ async def test_redirect_loop_capped_at_max_redirects(trust_test_cert):
     assert len(bridge.requests) == sf.MAX_REDIRECTS + 1
 
 
-async def test_post_303_switches_to_get(trust_test_cert):
+async def test_post_303_switches_to_get(trust_test_cert, recorded_sleeps):
     cert, key = trust_test_cert
     with _RedirectBridge(cert, key, "post_303") as bridge:
         status, body = await sf.http_request(
@@ -651,3 +652,104 @@ def test_same_origin_https_checks():
     assert not ok(base, "https://beta-bridge.simplefin.org:8443/simplefin/accounts")
     assert not ok(base, "https://beta-bridge.simplefin.org.evil.com/simplefin/accounts")
     assert not ok(base, "https://user:pw@beta-bridge.simplefin.org/simplefin/accounts")
+
+
+# ------------------------------------------------------------------ v1.3.3 polite 307 backoff and messages
+@pytest.fixture
+def recorded_sleeps(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(sf, "_sleep", lambda seconds: sleeps.append(seconds))
+    return sleeps
+
+
+async def test_307_polling_uses_progressive_delays(trust_test_cert, recorded_sleeps):
+    cert, key = trust_test_cert
+    with _RedirectBridge(cert, key, "loop") as bridge:
+        status, _ = await sf.http_request(bridge.url, method="GET", headers=AUTH, timeout=10)
+    assert status == 307
+    assert len(bridge.requests) == sf.MAX_REDIRECTS + 1
+    assert recorded_sleeps == [3.0, 4.0, 5.0, 5.0, 5.0]
+
+
+async def test_same_origin_307_then_200_waits_once(trust_test_cert, recorded_sleeps):
+    cert, key = trust_test_cert
+    with _RedirectBridge(cert, key, "same_origin") as bridge:
+        status, _ = await sf.http_request(bridge.url, method="GET", headers=AUTH, timeout=10)
+    assert status == 200
+    assert recorded_sleeps == [3.0]
+
+
+async def test_refused_redirects_do_not_sleep(trust_test_cert, recorded_sleeps):
+    cert, key = trust_test_cert
+    for mode in ("cross_origin", "downgrade", "other_port"):
+        with _RedirectBridge(cert, key, mode) as bridge:
+            status, _ = await sf.http_request(bridge.url, method="GET", headers=AUTH, timeout=10)
+        assert status == 307
+    assert recorded_sleeps == []
+
+
+def test_retry_after_parsing_and_clamp():
+    from email.message import Message
+
+    def hdr(value):
+        m = Message()
+        if value is not None:
+            m["Retry-After"] = value
+        return m
+
+    d = sf._redirect_delay
+    assert d(307, b"", hdr("7"), 0) == 7.0
+    assert d(307, b"", hdr("0"), 0) == 1.0
+    assert d(307, b"", hdr("120"), 0) == 15.0
+    assert d(307, b"", hdr("2.5"), 3) == 2.5
+    # Non-numeric (HTTP-date) Retry-After falls back to the progressive delay.
+    assert d(307, b"", hdr("Wed, 21 Oct 2026 07:28:00 GMT"), 1) == 4.0
+    assert d(307, b"", hdr(None), 4) == 5.0
+    assert d(302, b"", hdr(None), 0) == 0.0
+    assert d(302, b'{"x-api-message":["Response not ready yet."]}', hdr(None), 2) == 5.0
+
+
+def _fake_fetch(monkeypatch, status, body):
+    async def fake_validate(url, *, what=""):
+        return None
+
+    async def fake_http(url, *, method, headers=None, timeout):
+        return status, body
+
+    monkeypatch.setattr(sf, "validate_external_https_url", fake_validate)
+    monkeypatch.setattr(sf, "http_request", fake_http)
+
+
+ACCESS = "https://user:pass@bridge.example.test/simplefin"
+
+
+async def test_402_includes_json_body_snippet(monkeypatch):
+    _fake_fetch(monkeypatch, 402, b'{"errors":["Daily request limit exceeded\\ntry tomorrow"],"x-api-message":[]}')
+    with pytest.raises(ProblemException) as ei:
+        await sf.fetch_accounts(ACCESS)
+    assert ei.value.status == 402
+    assert ei.value.detail == "SimpleFIN Bridge returned HTTP 402: Daily request limit exceeded try tomorrow"
+
+
+async def test_402_plain_text_snippet_truncated_and_empty_fallback(monkeypatch):
+    _fake_fetch(monkeypatch, 402, b"Rate   limit\n" + b"x" * 300)
+    with pytest.raises(ProblemException) as ei:
+        await sf.fetch_accounts(ACCESS)
+    assert ei.value.detail.startswith("SimpleFIN Bridge returned HTTP 402: Rate limit ")
+    assert len(ei.value.detail.split(": ", 1)[1]) <= 160
+    _fake_fetch(monkeypatch, 402, b"")
+    with pytest.raises(ProblemException) as ei:
+        await sf.fetch_accounts(ACCESS)
+    assert ei.value.detail == "SimpleFIN Bridge reports payment required or rate limit reached (HTTP 402)"
+
+
+async def test_307_not_ready_gets_friendly_message(monkeypatch):
+    _fake_fetch(monkeypatch, 307, b'{"errors":[],"accounts":[],"x-api-message":["Response not ready yet."]}')
+    with pytest.raises(ProblemException) as ei:
+        await sf.fetch_accounts(ACCESS)
+    assert ei.value.status == 502
+    assert ei.value.detail == "SimpleFIN is still refreshing your bank data \u2014 try again in a minute"
+    _fake_fetch(monkeypatch, 307, b"")
+    with pytest.raises(ProblemException) as ei:
+        await sf.fetch_accounts(ACCESS)
+    assert ei.value.detail == "SimpleFIN request failed (HTTP 307)"
