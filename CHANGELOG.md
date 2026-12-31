@@ -2,6 +2,12 @@
 
 All notable changes to TallyZero are documented in this file.
 
+## [1.3.2] - 2026-12-31
+### Server (server-only fix)
+- Fix SimpleFIN sync failing with `SimpleFIN request failed (HTTP 307)` when SimpleFIN Bridge answers with a same-origin redirect (for example `307 Location: /simplefin/accounts`). SimpleFIN requests now follow up to 5 same-origin `https://` redirects (`301`/`302`/`303`/`307`/`308`) using a per-request cookie jar, so a session cookie set on the redirect is sent on the follow-up request.
+- Redirects to a different host, a different port, or a non-`https` URL are still not followed, so the `Authorization` header and cookies are never sent to another origin. The existing public-IP SSRF checks on SimpleFIN URLs are unchanged. `307`/`308` keep the request method; `301`/`302`/`303` on a `POST` switch to `GET`.
+- Add tests for following a same-origin `307` with cookies and auth, refusing cross-origin, downgrade, and different-port redirects, and capping redirect loops.
+
 ## [1.3.1] - 2026-12-30
 ### Web & Android (`versionCode 115`)
 - Add an **Actual | Planned** toggle to the **Spending by category** report on the web Reports page and the Android Reports screen (defaults to **Actual**).

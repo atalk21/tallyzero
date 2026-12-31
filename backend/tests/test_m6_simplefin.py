@@ -484,3 +484,170 @@ async def test_pending_reconciliation_is_per_user(client, clean_tables, bridge):
     assert r["removed_pending_count"] == 1
     assert len(await _txs(client, a, ba["id"])) == 0
     assert len(await _txs(client, other, bo["id"])) == 1
+
+
+# ------------------------------------------------------------------ v1.3.2 redirect handling
+import ssl
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class _RedirectBridge:
+    """Local HTTPS server that mimics SimpleFIN's same-origin 307 bounce."""
+
+    def __init__(self, certfile, keyfile, mode):
+        self.mode = mode
+        self.requests = []  # (path, method, headers dict)
+        bridge = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _send(self, status, body=b"", extra=()):
+                self.send_response(status)
+                for k, v in extra:
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+
+            def _handle(self):
+                bridge.requests.append((self.path, self.command, {k.lower(): v for k, v in self.headers.items()}))
+                mode = bridge.mode
+                has_cookie = "s=abc123" in (self.headers.get("Cookie") or "")
+                if mode == "same_origin":
+                    if len(bridge.requests) == 1:
+                        self._send(307, extra=[("Location", "/simplefin/accounts"), ("Set-Cookie", "s=abc123; Path=/; Secure")])
+                    elif has_cookie:
+                        self._send(200, b'{"accounts": []}', [("Content-Type", "application/json")])
+                    else:
+                        self._send(401, b"missing cookie")
+                elif mode == "cross_origin":
+                    self._send(307, extra=[("Location", "https://evil.example.com/accounts")])
+                elif mode == "downgrade":
+                    self._send(307, extra=[("Location", f"http://localhost:{bridge.port}/simplefin/accounts")])
+                elif mode == "other_port":
+                    self._send(307, extra=[("Location", f"https://localhost:{bridge.port + 1}/simplefin/accounts")])
+                elif mode == "loop":
+                    self._send(307, extra=[("Location", "/simplefin/accounts")])
+                elif mode == "post_303":
+                    if self.command == "POST":
+                        self._send(303, extra=[("Location", "/simplefin/claimed")])
+                    else:
+                        self._send(200, b"claimed")
+                else:
+                    self._send(500)
+
+            do_GET = _handle
+            do_POST = _handle
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(certfile, keyfile)
+        self.server.socket = ctx.wrap_socket(self.server.socket, server_side=True)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.server.server_close()
+
+    @property
+    def url(self):
+        return f"https://localhost:{self.port}/simplefin/accounts?balances-only=1"
+
+
+@pytest.fixture
+def trust_test_cert(tmp_path_factory, monkeypatch):
+    import shutil
+    import subprocess
+
+    if shutil.which("openssl") is None:
+        pytest.skip("openssl not available")
+    d = tmp_path_factory.mktemp("tls")
+    cert, key = d / "cert.pem", d / "key.pem"
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key), "-out", str(cert),
+         "-days", "2", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"],
+        check=True, capture_output=True,
+    )
+    ctx = ssl.create_default_context(cafile=str(cert))
+    monkeypatch.setattr(ssl, "_create_default_https_context", lambda: ctx)
+    return str(cert), str(key)
+
+
+AUTH = {"Authorization": "Basic dXNlcjpwYXNz"}
+
+
+async def test_follows_same_origin_307_with_cookie_and_auth(trust_test_cert):
+    cert, key = trust_test_cert
+    with _RedirectBridge(cert, key, "same_origin") as bridge:
+        status, body = await sf.http_request(bridge.url, method="GET", headers=AUTH, timeout=10)
+    assert status == 200, (status, body, bridge.requests)
+    assert body == b'{"accounts": []}'
+    assert len(bridge.requests) == 2
+    first, second = bridge.requests
+    assert first[2].get("authorization") == AUTH["Authorization"]
+    assert second[0] == "/simplefin/accounts"
+    assert second[2].get("authorization") == AUTH["Authorization"]
+    assert "s=abc123" in (second[2].get("cookie") or "")
+
+
+async def test_refuses_cross_origin_307(trust_test_cert):
+    cert, key = trust_test_cert
+    with _RedirectBridge(cert, key, "cross_origin") as bridge:
+        status, _ = await sf.http_request(bridge.url, method="GET", headers=AUTH, timeout=10)
+    assert status == 307
+    assert len(bridge.requests) == 1
+
+
+async def test_refuses_https_to_http_downgrade_307(trust_test_cert):
+    cert, key = trust_test_cert
+    with _RedirectBridge(cert, key, "downgrade") as bridge:
+        status, _ = await sf.http_request(bridge.url, method="GET", headers=AUTH, timeout=10)
+    assert status == 307
+    assert len(bridge.requests) == 1
+
+
+async def test_refuses_same_host_different_port_307(trust_test_cert):
+    cert, key = trust_test_cert
+    with _RedirectBridge(cert, key, "other_port") as bridge:
+        status, _ = await sf.http_request(bridge.url, method="GET", headers=AUTH, timeout=10)
+    assert status == 307
+    assert len(bridge.requests) == 1
+
+
+async def test_redirect_loop_capped_at_max_redirects(trust_test_cert):
+    cert, key = trust_test_cert
+    with _RedirectBridge(cert, key, "loop") as bridge:
+        status, _ = await sf.http_request(bridge.url, method="GET", headers=AUTH, timeout=10)
+    assert status == 307
+    assert len(bridge.requests) == sf.MAX_REDIRECTS + 1
+
+
+async def test_post_303_switches_to_get(trust_test_cert):
+    cert, key = trust_test_cert
+    with _RedirectBridge(cert, key, "post_303") as bridge:
+        status, body = await sf.http_request(
+            f"https://localhost:{bridge.port}/simplefin/claim", method="POST", headers={"Content-Length": "0"}, timeout=10
+        )
+    assert status == 200 and body == b"claimed"
+    assert [r[1] for r in bridge.requests] == ["POST", "GET"]
+
+
+def test_same_origin_https_checks():
+    ok = sf._is_same_origin_https
+    base = "https://beta-bridge.simplefin.org/simplefin/accounts?balances-only=1"
+    assert ok(base, "https://beta-bridge.simplefin.org/simplefin/accounts")
+    assert ok(base, "https://BETA-BRIDGE.simplefin.org:443/simplefin/accounts")
+    assert not ok(base, "https://evil.example.com/accounts")
+    assert not ok(base, "http://beta-bridge.simplefin.org/simplefin/accounts")
+    assert not ok(base, "https://beta-bridge.simplefin.org:8443/simplefin/accounts")
+    assert not ok(base, "https://beta-bridge.simplefin.org.evil.com/simplefin/accounts")
+    assert not ok(base, "https://user:pw@beta-bridge.simplefin.org/simplefin/accounts")

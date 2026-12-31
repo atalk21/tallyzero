@@ -15,6 +15,7 @@ import logging
 import os
 import binascii
 import hashlib
+import http.cookiejar
 import ipaddress
 import json
 import socket
@@ -85,21 +86,76 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+# Kept for compatibility; each request now builds its own opener with a private cookie jar.
 _opener = urllib.request.build_opener(_NoRedirect)
+
+MAX_REDIRECTS = 5
+_REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+
+
+def _is_same_origin_https(original_url: str, target_url: str) -> bool:
+    """True only if target is https and has the same host and effective port as original."""
+    try:
+        origin = urllib.parse.urlsplit(original_url)
+        target = urllib.parse.urlsplit(target_url)
+        if target.scheme.lower() != "https" or origin.scheme.lower() != "https":
+            return False
+        if target.username is not None or target.password is not None:
+            return False
+        if not origin.hostname or not target.hostname:
+            return False
+        if target.hostname.lower() != origin.hostname.lower():
+            return False
+        return (target.port or 443) == (origin.port or 443)
+    except ValueError:
+        return False
 
 
 def _http_request(url: str, *, method: str, headers: dict[str, str], timeout: float) -> tuple[int, bytes]:
+    """Perform the request, following up to MAX_REDIRECTS same-origin https redirects.
+
+    Redirects to another scheme, host or port are never followed, so the Authorization
+    header and cookies are never sent anywhere except the original https origin. Cookies
+    live in a per-request jar and are discarded when the request finishes.
+    """
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPCookieProcessor(jar))
+    original_url = url
+    current_url = url
+    current_method = method
     data = b"" if method == "POST" else None
-    req = urllib.request.Request(url, data=data, method=method, headers={"User-Agent": USER_AGENT, **headers})
-    try:
-        with _opener.open(req, timeout=timeout) as resp:
-            return resp.status, resp.read(MAX_RESPONSE_BYTES + 1)
-    except urllib.error.HTTPError as exc:
+    current_headers = dict(headers)
+    redirects = 0
+    while True:
+        req = urllib.request.Request(
+            current_url, data=data, method=current_method, headers={"User-Agent": USER_AGENT, **current_headers}
+        )
         try:
-            body = exc.read(MAX_RESPONSE_BYTES + 1)
-        except Exception:
-            body = b""
-        return exc.code, body
+            with opener.open(req, timeout=timeout) as resp:
+                status, body, resp_headers = resp.status, resp.read(MAX_RESPONSE_BYTES + 1), resp.headers
+        except urllib.error.HTTPError as exc:
+            try:
+                body = exc.read(MAX_RESPONSE_BYTES + 1)
+            except Exception:
+                body = b""
+            status, resp_headers = exc.code, exc.headers
+            exc.close()
+        if status not in _REDIRECT_STATUSES:
+            return status, body
+        location = resp_headers.get("Location") if resp_headers is not None else None
+        if not location or redirects >= MAX_REDIRECTS:
+            return status, body
+        next_url = urllib.parse.urljoin(current_url, location.strip())
+        if not _is_same_origin_https(original_url, next_url):
+            return status, body
+        redirects += 1
+        if status in (301, 302, 303) and current_method not in ("GET", "HEAD"):
+            current_method = "GET"
+            data = None
+            current_headers = {
+                k: v for k, v in current_headers.items() if k.lower() not in ("content-length", "content-type")
+            }
+        current_url = next_url
 
 
 async def http_request(
